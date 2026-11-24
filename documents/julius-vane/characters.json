@@ -1,0 +1,327 @@
+{
+  "format": "ulunavir-characters",
+  "version": 1,
+  "characters": [
+    {
+      "dialogId": "serylda",
+      "displayName": "Serylda",
+      "mainColor": "#c933ff",
+      "secondaryColor": "#000000"
+    },
+    {
+      "dialogId": "jv",
+      "displayName": "Julius Vane",
+      "mainColor": "#00d5ff",
+      "secondaryColor": "#ffffff"
+    },
+    {
+      "dialogId": "ayrton",
+      "displayName": "Ayrton Octappen",
+      "mainColor": "#2a7bfe",
+      "secondaryColor": "#0a0094"
+    },
+    {
+      "dialogId": "gromur",
+      "displayName": "Gromur (Tank)",
+      "mainColor": "#595959",
+      "secondaryColor": "#8c7136"
+    },
+    {
+      "dialogId": "jorge",
+      "displayName": "Jorge (Fighter)",
+      "mainColor": "#9b704b",
+      "secondaryColor": "#3884ff"
+    },
+    {
+      "dialogId": "mara",
+      "displayName": "Mara (Rogue)",
+      "mainColor": "#ff0000",
+      "secondaryColor": "#575757"
+    },
+    {
+      "dialogId": "nerissa",
+      "displayName": "Nerissa (Aerotheurge Wizard)",
+      "mainColor": "#0052d6",
+      "secondaryColor": "#ffffff"
+    },
+    {
+      "dialogId": "sasha",
+      "displayName": "Sasha (Ranger)",
+      "mainColor": "#0bad0e",
+      "secondaryColor": "#ff811a"
+    },
+    {
+      "dialogId": "vince",
+      "displayName": "Vince (Wizard)",
+      "mainColor": "#2861bd",
+      "secondaryColor": "#000000"
+    },
+    {
+      "dialogId": "a",
+      "displayName": "??",
+      "mainColor": "#000000",
+      "secondaryColor": "#ffffff"
+    },
+    {
+      "dialogId": "gideon",
+      "displayName": "Gideon Blackwood",
+      "mainColor": "#001900",
+      "secondaryColor": "#a39605",
+      "portraitUrl": "https://imgur.com/sYU8ykY.png"
+    },
+    {
+      "dialogId": "trader",
+      "displayName": "Trader",
+      "mainColor": "#000000",
+      "secondaryColor": "#062400",
+      "portraitUrl": "https://imgur.com/6EIq8T8.png"
+    },
+    {
+      "dialogId": "inqu",
+      "displayName": "Inqu Isitor",
+      "mainColor": "#014200",
+      "secondaryColor": "#f7d21d",
+      "portraitUrl": "https://imgur.com/t7hrCC1.png"
+    },
+    {
+      "dialogId": "pirdevis",
+      "displayName": "Pirdevis",
+      "mainColor": "#805f42",
+      "secondaryColor": "#ffd780",
+      "portraitUrl": "https://imgur.com/7WHZSD2.png"
+    },
+    {
+      "dialogId": "ivar",
+      "displayName": "Ivar Mannavegr",
+      "mainColor": "#86099f",
+      "secondaryColor": "#06a208",
+      "portraitUrl": "https://imgur.com/83cEoJE.png"
+    },
+    {
+      "dialogId": "melancholy",
+      "displayName": "Melancholy",
+      "mainColor": "#ff7300",
+      "secondaryColor": "#000000",
+      "portraitUrl": "https://imgur.com/c9PHTsM.png"
+    },
+    {
+      "dialogId": "karn",
+      "displayName": "Karn Tahel",
+      "mainColor": "#6d4522",
+      "secondaryColor": "#054d00",
+      "portraitUrl": "https://imgur.com/lFtpQs9.png"
+    },
+    {
+      "dialogId": "sv",
+      "displayName": "Silver Voice",
+      "mainColor": "#00fffb",
+      "secondaryColor": "#ffffff",
+      "portraitUrl": "https://imgur.com/JiMWCTC.png"
+    },
+    {
+      "dialogId": "hv",
+      "displayName": "Hollow Voice",
+      "mainColor": "#00fffb",
+      "secondaryColor": "#ff0000",
+      "portraitUrl": "https://imgur.com/mcsmMSw.png"
+    },
+    {
+      "dialogId": "jvold",
+      "displayName": "Julius Vane",
+      "mainColor": "#00fffb",
+      "secondaryColor": "#787878",
+      "portraitUrl": "https://imgur.com/yHkkLh2.png"
+    },
+    {
+      "dialogId": "aldric",
+      "displayName": "Aldric Vorn Arkwright",
+      "mainColor": "#BE5014",
+      "secondaryColor": "#000000",
+      "portraitUrl": "https://t3.pixhost.to/thumbs/6086/776629497_aldricwnewvindicatordesignbyriver.png"
+    },
+    {
+      "dialogId": "ankabar",
+      "displayName": "Ankabar",
+      "mainColor": "#604974",
+      "secondaryColor": "#E8D3F1"
+    },
+    {
+      "dialogId": "amanar",
+      "displayName": "Amanar",
+      "mainColor": "#365B75",
+      "secondaryColor": "#CCE7F7"
+    },
+    {
+      "dialogId": "amber",
+      "displayName": "Ember Everly",
+      "mainColor": "#4D93D9",
+      "secondaryColor": "#000000",
+      "portraitUrl": "https://i.imgur.com/riobsHF.png"
+    },
+    {
+      "dialogId": "ester",
+      "displayName": "Aster Pine",
+      "mainColor": "#FFC000",
+      "secondaryColor": "#FFFFFF",
+      "portraitUrl": "https://i.imgur.com/a9t9dd7.png"
+    },
+    {
+      "dialogId": "anastasia",
+      "displayName": "Anastasia",
+      "mainColor": "#785472",
+      "secondaryColor": "#FFFF00",
+      "portraitUrl": "https://i.imgur.com/wuoIDR7.png"
+    },
+    {
+      "dialogId": "nyxara",
+      "displayName": "Nyxara",
+      "mainColor": "#C00000",
+      "secondaryColor": "#000000",
+      "portraitUrl": "https://i.imgur.com/EoZB2vv.png"
+    },
+    {
+      "dialogId": "bay-murat-bey",
+      "displayName": "Bay Murat Bey",
+      "mainColor": "#485868",
+      "secondaryColor": "#CFDFEB"
+    },
+    {
+      "dialogId": "han-gorevlisi",
+      "displayName": "Han Kapı Görevlisi",
+      "mainColor": "#6C5541",
+      "secondaryColor": "#F2DBBE"
+    },
+    {
+      "dialogId": "mininem",
+      "displayName": "Mininem Slimshieldy",
+      "mainColor": "#6F5736",
+      "secondaryColor": "#F2D899"
+    },
+    {
+      "dialogId": "daria",
+      "displayName": "Daria",
+      "mainColor": "#782170",
+      "secondaryColor": "#FFFF00",
+      "portraitUrl": "https://imgur.com/5hvvasa.png"
+    },
+    {
+      "dialogId": "rahip",
+      "displayName": "Rahip",
+      "mainColor": "#64603B",
+      "secondaryColor": "#EAE5B7"
+    },
+    {
+      "dialogId": "riverlane",
+      "displayName": "Riverlane",
+      "mainColor": "#0B3040",
+      "secondaryColor": "#000000",
+      "portraitUrl": "https://i.imgur.com/pjEqK6v.png"
+    },
+    {
+      "dialogId": "imparatorice",
+      "displayName": "İmparatoriçe",
+      "mainColor": "#000000",
+      "secondaryColor": "#FFFFFF"
+    },
+    {
+      "dialogId": "greed-cadisi",
+      "displayName": "Greed Cadısı",
+      "mainColor": "#FFFFFF",
+      "secondaryColor": "#FFFF00",
+      "portraitUrl": "https://t3.pixhost.to/thumbs/6854/796659492_greed.jpg"
+    },
+    {
+      "dialogId": "wrath-cadisi",
+      "displayName": "Wrath Cadısı",
+      "mainColor": "#C00000",
+      "secondaryColor": "#ADADAD",
+      "portraitUrl": "https://t3.pixhost.to/thumbs/6854/796663691_wrath.jpg"
+    },
+    {
+      "dialogId": "gluttony-cadisi",
+      "displayName": "Gluttony Cadısı",
+      "mainColor": "#12501A",
+      "secondaryColor": "#E97132",
+      "portraitUrl": "https://t3.pixhost.to/thumbs/6854/796658942_gluttony.png"
+    },
+    {
+      "dialogId": "pride-cadisi",
+      "displayName": "Pride Cadısı",
+      "mainColor": "#4D93D9",
+      "secondaryColor": "#215C98",
+      "portraitUrl": "https://i.imgur.com/SWEUjFy.png"
+    },
+    {
+      "dialogId": "lust-cadisi",
+      "displayName": "Lust Cadısı",
+      "mainColor": "#D86DCD",
+      "secondaryColor": "#FFC8E3",
+      "portraitUrl": "https://i.imgur.com/94jPgRj.png"
+    },
+    {
+      "dialogId": "sloth-cadisi",
+      "displayName": "Sloth Cadısı",
+      "mainColor": "#FFFF00",
+      "secondaryColor": "#C1F0C8",
+      "portraitUrl": "https://t3.pixhost.to/thumbs/6854/796667427_sloth.png"
+    },
+    {
+      "dialogId": "vanity-cadisi",
+      "displayName": "Vanity Cadısı",
+      "mainColor": "#83CCEB",
+      "secondaryColor": "#FFFFFF",
+      "portraitUrl": "https://t3.pixhost.to/thumbs/6854/796666119_vainglory2.png"
+    },
+    {
+      "dialogId": "juliusun-babasi",
+      "displayName": "Julius’un Babası",
+      "mainColor": "#5A615A",
+      "secondaryColor": "#D9E6D9"
+    },
+    {
+      "dialogId": "juliusun-annesi",
+      "displayName": "Julius’un Annesi",
+      "mainColor": "#7C4E44",
+      "secondaryColor": "#F9D7CB"
+    },
+    {
+      "dialogId": "alicia-beverly",
+      "displayName": "Alicia Beverly",
+      "mainColor": "#753D49",
+      "secondaryColor": "#C00000",
+      "portraitUrl": "https://i.imgur.com/vLHF6cI.png"
+    },
+    {
+      "dialogId": "esir-muhafizlar",
+      "displayName": "Esir Muhafızlar",
+      "mainColor": "#4E5D62",
+      "secondaryColor": "#D6E3E6"
+    },
+    {
+      "dialogId": "bay-diyarboyu",
+      "displayName": "Bay Diyarboyu",
+      "mainColor": "#BFBFBF",
+      "secondaryColor": "#EAD8F6",
+      "portraitUrl": "https://t3.pixhost.to/thumbs/5869/772628086_nsfw6.png"
+    },
+    {
+      "dialogId": "neyo",
+      "displayName": "Neyo",
+      "mainColor": "#000000",
+      "secondaryColor": "#F2CEEF"
+    },
+    {
+      "dialogId": "great-red",
+      "displayName": "Great Red",
+      "mainColor": "#C00000",
+      "secondaryColor": "#C00000",
+      "portraitUrl": "https://i.imgur.com/BeIh99x.png"
+    },
+    {
+      "dialogId": "olik",
+      "displayName": "Olik",
+      "mainColor": "#4C6243",
+      "secondaryColor": "#D8EDC7"
+    }
+  ]
+}

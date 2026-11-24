@@ -1,6 +1,60 @@
 let cinematic;
 let imageViewer;
 let nextCinematicChapter = "";
+let animationObserver;
+let animationsPaused = false;
+const animationPlaceholders = new Map();
+
+export function isAnimatedAssetUrl(url) {
+  return /\.(gif|webp)(?:$|[?#])/i.test(String(url ?? ""));
+}
+
+function chapterImageSource(image) {
+  return image?.dataset.readerAnimation || image?.currentSrc || image?.src || "";
+}
+
+function animationPlaceholder(width, height) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+const defaultAnimationPlaceholder = animationPlaceholder(640, 480);
+
+function observeChapterAnimations(root) {
+  for (const image of animationPlaceholders.keys()) {
+    if (image.isConnected) continue;
+    animationObserver?.unobserve(image);
+    animationPlaceholders.delete(image);
+  }
+  for (const image of root.querySelectorAll("img[data-reader-animation]")) {
+    if (animationPlaceholders.has(image)) continue;
+    animationPlaceholders.set(image, defaultAnimationPlaceholder);
+    image.loading = "eager";
+    image.src = defaultAnimationPlaceholder;
+    image.addEventListener("load", () => {
+      if (image.currentSrc !== image.dataset.readerAnimation || !image.naturalWidth) return;
+      animationPlaceholders.set(image, animationPlaceholder(image.naturalWidth, image.naturalHeight));
+    });
+    animationObserver ??= new IntersectionObserver((entries) => {
+      if (animationsPaused) return;
+      for (const { target, isIntersecting } of entries) {
+        if (!target.isConnected) continue;
+        const source = isIntersecting ? target.dataset.readerAnimation : animationPlaceholders.get(target);
+        if (source && target.getAttribute("src") !== source) target.src = source;
+      }
+    }, { rootMargin: "160px 0px" });
+    if (!animationsPaused) animationObserver.observe(image);
+  }
+}
+
+function pauseChapterAnimations(paused) {
+  animationsPaused = paused;
+  if (paused) animationObserver?.disconnect();
+  for (const [image, placeholder] of animationPlaceholders) {
+    if (paused) image.src = placeholder;
+    else animationObserver?.observe(image);
+  }
+}
 
 export function takeCinematicChapter() {
   const resume = nextCinematicChapter === window.location.hash;
@@ -29,7 +83,7 @@ function enterFullscreen(element) {
 }
 
 export function openChapterImage(image, trigger = image) {
-  const source = image.currentSrc || image.src;
+  const source = chapterImageSource(image);
   if (!source || imageViewer) return;
 
   const parentFullscreen = cinematic && document.fullscreenElement === document.documentElement
@@ -94,6 +148,7 @@ function imageClick(event) {
 }
 
 export function initializeChapterImages(root = document) {
+  observeChapterAnimations(root);
   for (const image of root.querySelectorAll(".chapter-image-frame > img, .reader-assets .asset-item > img")) {
     if (image.dataset.fullscreenImage) continue;
     image.dataset.fullscreenImage = "true";
@@ -156,7 +211,7 @@ export function openCinematicReader(trigger, onMove) {
 
   const masthead = reader.querySelector(".chapter-masthead");
   const cover = masthead.querySelector(".archive-cover");
-  const frames = [...prose.querySelectorAll(".chapter-image-frame")].filter((frame) => frame.querySelector("img")?.src);
+  const frames = [...prose.querySelectorAll(".chapter-image-frame")].filter((frame) => chapterImageSource(frame.querySelector("img")));
   const images = frames.map((frame) => frame.querySelector("img"));
   const openingImage = cover || images[0];
   const readerStyles = getComputedStyle(prose);
@@ -238,7 +293,7 @@ export function openCinematicReader(trigger, onMove) {
   overture.classList.toggle("has-opening-art", Boolean(openingImage));
   if (openingImage) {
     openingArt.addEventListener("error", () => overture.classList.remove("has-opening-art"), { once: true });
-    openingArt.src = openingImage.currentSrc || openingImage.src;
+    openingArt.src = chapterImageSource(openingImage);
   }
   const pager = reader.querySelector(".folio-pager").cloneNode(true);
   pager.addEventListener("click", (event) => {
@@ -262,9 +317,10 @@ export function openCinematicReader(trigger, onMove) {
     controls.append(label, audio);
     dialog.querySelector(".cinematic-audio-slot").append(controls);
   }
-  const distinctCover = cover && cover.src !== images[0]?.src ? cover : null;
+  const distinctCover = cover && chapterImageSource(cover) !== chapterImageSource(images[0]) ? cover : null;
   const lastTrigger = [...prose.querySelectorAll(".chapter-image-frame, .music-cue[data-music-trigger], .music-end-cue[data-music-end]")].at(-1);
   for (const frame of frames) frame.classList.add("cinematic-image-marker");
+  pauseChapterAnimations(true);
   const sceneText = frames.length ? indexCinematicText(prose, frames) : null;
   if (!cover && !images.length) art.hidden = true;
 
@@ -318,14 +374,14 @@ export function openCinematicReader(trigger, onMove) {
     const activeImage = images[index] || distinctCover || images[0];
     if (activeImage && activeImage !== currentImage) {
       currentImage = activeImage;
-      const source = activeImage.currentSrc || activeImage.src;
+      const source = chapterImageSource(activeImage);
       const decoded = new Image();
       decoded.src = source;
       decoded.decode().catch(() => {}).then(() => {
         if (!dialog.isConnected || currentImage !== activeImage) return;
         const outgoing = art.querySelector(".cinematic-dissolve");
         outgoing?.remove();
-        if (artImage.naturalWidth && !reducedMotion.matches) {
+        if (artImage.naturalWidth && !reducedMotion.matches && !isAnimatedAssetUrl(artImage.src) && !isAnimatedAssetUrl(source)) {
           const previous = artImage.cloneNode();
           previous.className = "cinematic-dissolve";
           previous.setAttribute("aria-hidden", "true");
@@ -369,15 +425,25 @@ export function openCinematicReader(trigger, onMove) {
     const item = document.createElement("li");
     const button = document.createElement("button");
     button.type = "button";
-    const thumbnail = document.createElement("img");
-    thumbnail.alt = "";
-    thumbnail.loading = "lazy";
-    thumbnail.decoding = "async";
-    thumbnail.src = image.currentSrc || image.src;
-    thumbnail.addEventListener("error", () => { thumbnail.style.visibility = "hidden"; }, { once: true });
+    const source = chapterImageSource(image);
+    if (isAnimatedAssetUrl(source)) {
+      const motion = document.createElement("span");
+      motion.className = "cinematic-scene-motion";
+      motion.setAttribute("aria-hidden", "true");
+      motion.textContent = "▶";
+      button.append(motion);
+    } else {
+      const thumbnail = document.createElement("img");
+      thumbnail.alt = "";
+      thumbnail.loading = "lazy";
+      thumbnail.decoding = "async";
+      thumbnail.src = source;
+      thumbnail.addEventListener("error", () => { thumbnail.style.visibility = "hidden"; }, { once: true });
+      button.append(thumbnail);
+    }
     const title = document.createElement("span");
     title.textContent = image.alt || `Scene ${index + 1}`;
-    button.append(thumbnail, title);
+    button.append(title);
     button.addEventListener("click", () => {
       scenes.open = false;
       scrollTo(frames[index], isMobile.matches ? art.offsetHeight + 16 : 28);
@@ -413,6 +479,7 @@ export function openCinematicReader(trigger, onMove) {
       trigger.focus({ preventScroll: true });
       if (resumeAt) resumeAt.scrollIntoView({ block: "center" });
       else window.scrollTo(0, originalScroll);
+      pauseChapterAnimations(false);
       onMove();
     }
   };
@@ -456,5 +523,9 @@ export function openCinematicReader(trigger, onMove) {
 export function closeReaderViews(preserveFullscreen = false) {
   imageViewer?.close(false);
   cinematic?.close(false, preserveFullscreen);
+  animationObserver?.disconnect();
+  animationObserver = undefined;
+  animationPlaceholders.clear();
+  animationsPaused = false;
   if (!preserveFullscreen) nextCinematicChapter = "";
 }

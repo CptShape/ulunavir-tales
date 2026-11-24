@@ -558,6 +558,13 @@ body:has(.reader-overlay[open]) { overflow: hidden; }
   border: 0;
   object-fit: contain;
 }
+.cinematic-scene-motion {
+  display: grid;
+  place-items: center;
+  height: 2.2rem;
+  border: 1px solid var(--scene-rule);
+  color: var(--scene-secondary);
+}
 .cinematic-column {
   min-width: 0;
   width: min(100%, 53rem);

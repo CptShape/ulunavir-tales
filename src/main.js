@@ -1,11 +1,12 @@
 import { createDataAdapter } from "./data.js";
-import { closeReaderViews, initializeChapterImages, openCinematicReader, takeCinematicChapter } from "./reader-view.js";
+import { closeReaderViews, initializeChapterImages, isAnimatedAssetUrl, openCinematicReader, takeCinematicChapter } from "./reader-view.js";
 import { MAX_CHAPTER_FILES, MAX_CHAPTER_FILE_BYTES, parseChapterFile } from "./chapter-import.js";
 import { getRuntimeConfig, initializeFirebase } from "./firebase.js";
 import { isAdminEmail } from "../shared/permissions.js";
 
 const appRoot = document.querySelector("#app");
 let disconnectReaderProgress;
+let editorAssetObserver;
 
 const AUDIO_CHANNEL_CONFIG = {
   soundtrack: { label: "Soundtrack", shortLabel: "Music", loop: true, autoCue: true },
@@ -1662,7 +1663,13 @@ function renderChapterImageFrame(imageHtml) {
 }
 
 function renderMarkdownImage(alt, src) {
-  return renderChapterImageFrame(`<img alt="${alt}" src="${escapeHtml(getDisplayImageUrl(src))}" />`);
+  return renderChapterImageFrame(renderChapterMedia(getDisplayImageUrl(src), alt));
+}
+
+function renderChapterMedia(url, escapedAlt) {
+  const source = escapeHtml(url);
+  const sourceAttribute = isAnimatedAssetUrl(url) ? `data-reader-animation="${source}"` : `src="${source}"`;
+  return `<img alt="${escapedAlt}" ${sourceAttribute} loading="lazy" decoding="async" />`;
 }
 
 function normalizeCharacterKey(value) {
@@ -2376,6 +2383,7 @@ function renderQuickTools(content = "") {
 
 function layout(content, activeTab, quickToolsContent = "", keepCinematicFullscreen = false) {
   closeReaderViews(keepCinematicFullscreen);
+  editorAssetObserver?.disconnect();
   disconnectReaderProgress?.();
   disconnectReaderProgress = undefined;
   const chapterEditor = content.includes('class="editor-shell"');
@@ -2458,10 +2466,6 @@ function layout(content, activeTab, quickToolsContent = "", keepCinematicFullscr
 
 const TRANSPARENT_ASSET_PIXEL = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
 
-function isAnimatedEditorAssetUrl(url) {
-  return /\.(gif|webp)(?:$|[?#])/i.test(String(url ?? ""));
-}
-
 async function prepareAnimatedAssetStill(container) {
   const source = container.dataset.animatedSrc;
   const canvas = container.querySelector("canvas");
@@ -2492,7 +2496,22 @@ async function prepareAnimatedAssetStill(container) {
 }
 
 function initializeEditorAnimatedAssetPreviews(root = document) {
-  root.querySelectorAll("[data-animated-asset-preview]").forEach((container) => {
+  const previews = root.querySelectorAll("[data-animated-asset-preview]");
+  if (!previews.length) return;
+  const prepareStill = (container) => {
+    if (container.dataset.stillRequested) return;
+    container.dataset.stillRequested = "true";
+    void prepareAnimatedAssetStill(container);
+  };
+  const visibility = new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting) continue;
+      visibility.unobserve(target);
+      prepareStill(target);
+    }
+  });
+  editorAssetObserver = visibility;
+  previews.forEach((container) => {
     if (container.dataset.previewInitialized === "true") {
       return;
     }
@@ -2503,8 +2522,10 @@ function initializeEditorAnimatedAssetPreviews(root = document) {
       return;
     }
 
-    prepareAnimatedAssetStill(container);
+    visibility.observe(container);
     container.addEventListener("pointerenter", () => {
+      visibility.unobserve(container);
+      prepareStill(container);
       container.classList.remove("is-live-ready");
       image.onload = () => container.classList.add("is-live-ready");
       image.src = source;
@@ -3987,7 +4008,7 @@ function renderAssetItem(asset, index = 0, options = {}) {
   const sourceUrl = asset.url ?? asset.dataUrl ?? "";
   const displayUrl = sourceUrl ? getDisplayImageUrl(sourceUrl) : "";
   const previewable = Boolean(sourceUrl);
-  const hoverAnimated = options.editable && isAnimatedEditorAssetUrl(displayUrl);
+  const hoverAnimated = options.editable && isAnimatedAssetUrl(displayUrl);
   const markdown = `![${asset.name}](${displayUrl})`;
   const preview = !previewable
     ? ""
@@ -3999,7 +4020,7 @@ function renderAssetItem(asset, index = 0, options = {}) {
             <span class="asset-animation-badge">Hover to animate</span>
           </div>
         `
-      : `<img src="${escapeHtml(displayUrl)}" alt="${escapeHtml(asset.name)}" />`;
+      : renderChapterMedia(displayUrl, escapeHtml(asset.name));
   const actions = options.editable
     ? `
         <div class="asset-actions">
