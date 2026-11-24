@@ -6,6 +6,7 @@ import {
   getDocs,
   limit,
   query,
+  runTransaction,
   setDoc,
   updateDoc,
   where,
@@ -131,6 +132,65 @@ function buildDefaultPhase(chapterIds = []) {
     id: makeId("phase"),
     title: DEFAULT_PHASE_TITLE,
     chapterIds: [...chapterIds],
+  };
+}
+
+function prepareChapterCreation(arc, entries, now) {
+  const prepared = ensureArcPhasesData(arc);
+  const chapterImportIdsByChapter = arc.chapterImportIdsByChapter ?? {};
+  const activeImportIdsByChapter = Object.fromEntries(
+    prepared.chapterIds
+      .filter((chapterId) => Object.hasOwn(chapterImportIdsByChapter, chapterId))
+      .map((chapterId) => [chapterId, chapterImportIdsByChapter[chapterId]]),
+  );
+  const knownImportIds = new Set(Object.values(chapterImportIdsByChapter));
+  // Older imports stored the file IDs without their corresponding chapter IDs.
+  const legacyImportIds = prepared.chapterIds.length
+    ? (arc.chapterImportIds ?? []).filter((id) => !knownImportIds.has(id))
+    : [];
+  const chapterImportIds = new Set([...legacyImportIds, ...Object.values(activeImportIdsByChapter)]);
+  const chapters = [];
+  for (const entry of entries) {
+    if (entry.importId && chapterImportIds.has(entry.importId)) continue;
+    const chapterId = makeId("chapter");
+    if (entry.importId) {
+      chapterImportIds.add(entry.importId);
+      activeImportIdsByChapter[chapterId] = entry.importId;
+    }
+    chapters.push({
+      id: chapterId,
+      arcId: arc.id,
+      title: entry.title,
+      body: entry.body ?? "",
+      coverImageUrl: "",
+      coverImageMode: "fill",
+      published: false,
+      hasEverBeenPublished: false,
+      dmNotes: "",
+      comments: [],
+      reactions: {},
+      renderMode: "markdown",
+      htmlBackground: "",
+      assets: entry.assets ?? [],
+      characters: entry.characters ?? [],
+      soundtracks: entry.soundtracks ?? [],
+      audioSettings: { masterVolume: 100, soundtrackVolume: 70, ambienceVolume: 70, soundEffectVolume: 85 },
+      videos: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+  const ids = chapters.map((chapter) => chapter.id);
+  prepared.phases.at(-1).chapterIds.push(...ids);
+  return {
+    chapters,
+    arcPatch: {
+      chapterIds: [...prepared.chapterIds, ...ids],
+      phases: prepared.phases,
+      ...(chapterImportIds.size || arc.chapterImportIds ? { chapterImportIds: [...chapterImportIds] } : {}),
+      ...(chapterImportIds.size || arc.chapterImportIdsByChapter ? { chapterImportIdsByChapter: activeImportIdsByChapter } : {}),
+      updatedAt: now,
+    },
   };
 }
 
@@ -622,50 +682,22 @@ function createLocalAdapter() {
       saveLocalState(state);
     },
     async createChapter(arcId, title) {
+      const [chapter] = await this.createChapters(arcId, [{ title }]);
+      return chapter;
+    },
+    async createChapters(arcId, entries, expectedStoryId) {
       const state = loadLocalState();
       const arc = state.arcs[arcId];
-      if (!arc) {
-        throw new Error("Arc not found.");
-      }
-
-      const id = makeId("chapter");
+      if (!arc || (expectedStoryId && arc.storyId !== expectedStoryId)) throw new Error("Arc not found.");
       const now = new Date().toISOString();
-      state.chapters[id] = {
-        id,
-        arcId,
-        title,
-        body: "",
-        coverImageUrl: "",
-        coverImageMode: "fill",
-        published: false,
-        hasEverBeenPublished: false,
-        dmNotes: "",
-        comments: [],
-        reactions: {},
-        renderMode: "markdown",
-        htmlBackground: "",
-        assets: [],
-        characters: [],
-        soundtracks: [],
-        audioSettings: {
-          masterVolume: 100,
-          soundtrackVolume: 70,
-          ambienceVolume: 70,
-          soundEffectVolume: 85,
-        },
-        videos: [],
-        createdAt: now,
-        updatedAt: now,
-      };
-      arc.chapterIds.push(id);
-      if (!arc.phases?.length) {
-        arc.phases = [buildDefaultPhase()];
+      const { chapters, arcPatch } = prepareChapterCreation(arc, entries, now);
+      if (chapters.length) {
+        for (const chapter of chapters) state.chapters[chapter.id] = chapter;
+        Object.assign(arc, arcPatch);
+        state.stories[arc.storyId].updatedAt = now;
+        saveLocalState(state);
       }
-      arc.phases[arc.phases.length - 1].chapterIds.push(id);
-      arc.updatedAt = now;
-      state.stories[arc.storyId].updatedAt = now;
-      saveLocalState(state);
-      return normalizeChapter(state.chapters[id]);
+      return chapters.map(normalizeChapter);
     },
     async updateChapter(chapterId, patch) {
       const state = loadLocalState();
@@ -1380,58 +1412,23 @@ function createFirebaseAdapter(authClient) {
       });
     },
     async createChapter(arcId, title) {
+      const [chapter] = await this.createChapters(arcId, [{ title }]);
+      return chapter;
+    },
+    async createChapters(arcId, entries, expectedStoryId) {
       const arcRef = doc(db, "arcs", arcId);
-      const arcSnapshot = await getDoc(arcRef);
-      const arc = applyDocId(arcSnapshot);
-      if (!arc) {
-        throw new Error("Arc not found.");
-      }
-
-      const id = makeId("chapter");
-      const now = new Date().toISOString();
-      const payload = {
-        id,
-        arcId,
-        title,
-        body: "",
-        coverImageUrl: "",
-        coverImageMode: "fill",
-        published: false,
-        hasEverBeenPublished: false,
-        dmNotes: "",
-        comments: [],
-        reactions: {},
-        renderMode: "markdown",
-        htmlBackground: "",
-        assets: [],
-        characters: [],
-        soundtracks: [],
-        audioSettings: {
-          masterVolume: 100,
-          soundtrackVolume: 70,
-          ambienceVolume: 70,
-          soundEffectVolume: 85,
-        },
-        videos: [],
-        createdAt: now,
-        updatedAt: now,
-      };
-
-      await setDoc(doc(db, "chapters", id), payload);
-      const preparedArc = ensureArcPhasesData(arc);
-      if (!preparedArc.phases.length) {
-        preparedArc.phases = [buildDefaultPhase()];
-      }
-      preparedArc.phases[preparedArc.phases.length - 1].chapterIds.push(id);
-      await updateDoc(arcRef, {
-        chapterIds: [...(arc.chapterIds ?? []), id],
-        phases: preparedArc.phases,
-        updatedAt: now,
+      return runTransaction(db, async (transaction) => {
+        const arc = applyDocId(await transaction.get(arcRef));
+        if (!arc || (expectedStoryId && arc.storyId !== expectedStoryId)) throw new Error("Arc not found.");
+        const now = new Date().toISOString();
+        const { chapters, arcPatch } = prepareChapterCreation(arc, entries, now);
+        if (chapters.length) {
+          for (const chapter of chapters) transaction.set(doc(db, "chapters", chapter.id), chapter);
+          transaction.update(arcRef, arcPatch);
+          transaction.update(doc(db, "stories", arc.storyId), { updatedAt: now });
+        }
+        return chapters;
       });
-      await updateDoc(doc(db, "stories", arc.storyId), {
-        updatedAt: now,
-      });
-      return payload;
     },
     async updateChapter(chapterId, patch) {
       const chapterRef = doc(db, "chapters", chapterId);

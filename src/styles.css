@@ -1702,39 +1702,11 @@ textarea::placeholder {
 .chapter-image-frame img {
   display: block;
   margin-inline: auto;
-}
-
-.chapter-image-frame.is-fill img {
-  width: 100%;
-  height: auto;
-}
-
-.chapter-image-frame.is-desired {
-  display: grid;
-  justify-items: center;
-}
-
-.chapter-image-frame.is-desired img {
   width: auto;
   height: auto;
   max-width: 100%;
   max-height: min(82vh, 920px);
   object-fit: contain;
-  background: rgba(12, 9, 8, 0.38);
-}
-
-.image-view-toggle {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  z-index: 2;
-  min-width: 74px;
-  background: rgba(22, 15, 11, 0.82);
-  backdrop-filter: blur(10px);
-}
-
-.editor-shell .image-view-toggle {
-  display: none;
 }
 
 .chapter-video {

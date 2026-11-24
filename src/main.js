@@ -1,8 +1,11 @@
 import { createDataAdapter } from "./data.js";
+import { closeReaderViews, initializeChapterImages, openCinematicReader, takeCinematicChapter } from "./reader-view.js";
+import { MAX_CHAPTER_FILES, MAX_CHAPTER_FILE_BYTES, parseChapterFile } from "./chapter-import.js";
 import { getRuntimeConfig, initializeFirebase } from "./firebase.js";
 import { isAdminEmail } from "../shared/permissions.js";
 
 const appRoot = document.querySelector("#app");
+let disconnectReaderProgress;
 
 const AUDIO_CHANNEL_CONFIG = {
   soundtrack: { label: "Soundtrack", shortLabel: "Music", loop: true, autoCue: true },
@@ -19,6 +22,8 @@ function createAudioChannelState(type) {
     mode: "idle",
     ready: false,
     activeKey: "",
+    nativeAudio: null,
+    nativePositions: new Map(),
     youtubePlayer: null,
     youtubePlayerHost: "",
     standbyPlayer: null,
@@ -590,6 +595,19 @@ function parseSoundtrackEntry(entry) {
     };
   }
 
+  if (/^https?:\/\//i.test(url) && /\.mp3(?:[?#]|$)/i.test(url) && isSafeUrl(url)) {
+    return {
+      id: entry.id ?? makeClientId("soundtrack"),
+      label: normalizeTrackLabel(entry.label, "MP3 track"),
+      url,
+      source: "mp3",
+      trackType: normalizeAudioTrackType(entry.trackType),
+      volumeMultiplier: clampVolumeMultiplier(entry.volumeMultiplier),
+      startSeconds: Number.isFinite(entry.startSeconds) ? Math.max(0, entry.startSeconds) : 0,
+      nextTrackId: entry.nextTrackId,
+      resumeOnReturn: entry.resumeOnReturn === true,
+    };
+  }
   return null;
 }
 
@@ -787,6 +805,7 @@ function updateQuickToolButton() {
     if (volumeButton) {
       volumeButton.disabled = !getAudioQueue(type).length;
       volumeButton.classList.toggle("is-open", state.soundtrack.volumeOpen === type);
+      volumeButton.setAttribute("aria-expanded", String(state.soundtrack.volumeOpen === type));
       volumeButton.style.setProperty("--volume-fill", `${channel.volume}%`);
       volumeButton.setAttribute("title", `${AUDIO_CHANNEL_CONFIG[type].label} volume ${channel.volume}%`);
     }
@@ -800,6 +819,7 @@ function updateQuickToolButton() {
   const masterButton = document.querySelector(`[data-action='toggle-audio-volume'][data-audio-volume='master']`);
   if (masterButton) {
     masterButton.classList.toggle("is-open", state.soundtrack.volumeOpen === "master");
+    masterButton.setAttribute("aria-expanded", String(state.soundtrack.volumeOpen === "master"));
     masterButton.style.setProperty("--volume-fill", `${state.soundtrack.masterVolume}%`);
     masterButton.setAttribute("title", `Master volume ${state.soundtrack.masterVolume}%`);
   }
@@ -894,6 +914,7 @@ function pauseCurrentSoundtrack(type) {
   if (channel.mode === "youtube" && channel.youtubePlayer?.pauseVideo) {
     channel.youtubePlayer.pauseVideo();
   }
+  channel.nativeAudio?.pause();
 
   channel.paused = true;
   if (active) {
@@ -924,13 +945,13 @@ function playCurrentSoundtrack(type) {
   clearSoundtrackRecovery(type);
   channel.manualPause = false;
   channel.recoveryAttempts = 0;
-  if (channel.mode === "youtube" && channel.youtubePlayer?.playVideo) {
+  channel.paused = false;
+  if (channel.mode === "youtube" && channel.activeKey === active.id && channel.youtubePlayer?.playVideo) {
     channel.youtubePlayer.playVideo();
   } else {
     syncSoundtrackPlayback(type);
   }
 
-  channel.paused = false;
   setSoundtrackStatus(type, `Now playing: ${active.label}`);
   persistSoundtrackUi();
 }
@@ -996,7 +1017,12 @@ function playSoundtrackById(trackId, options = {}) {
     if (!config.loop && options.source === "button") {
       channel.paused = false;
       channel.manualPause = false;
-      loadYouTubeTrack(type, selected);
+      if (selected.source === "mp3" && channel.nativeAudio) {
+        channel.nativeAudio.currentTime = 0;
+        syncSoundtrackPlayback(type);
+      } else {
+        loadYouTubeTrack(type, selected);
+      }
       setSoundtrackStatus(type, `Playing: ${selected.label}`);
       persistSoundtrackUi();
       return;
@@ -1011,6 +1037,10 @@ function playSoundtrackById(trackId, options = {}) {
     return;
   }
 
+  const previous = getActiveSoundtrack(type);
+  if (previous?.resumeOnReturn && channel.mode === "mp3" && channel.activeKey === previous.id) {
+    channel.nativePositions.set(previous.id, channel.nativeAudio.currentTime);
+  }
   channel.currentIndex = index;
   channel.paused = false;
   channel.manualPause = false;
@@ -1035,6 +1065,7 @@ function applySoundtrackVolume(type) {
   if (channel.youtubePlayer?.setVolume) {
     channel.youtubePlayer.setVolume(effectiveVolume);
   }
+  if (channel.nativeAudio) channel.nativeAudio.volume = effectiveVolume / 100;
   persistSoundtrackUi();
 }
 
@@ -1175,7 +1206,7 @@ async function ensureStandbyPlayer(type) {
 }
 
 async function preloadTrack(type, track) {
-  if (!track || state.soundtrack.editorMode || !AUDIO_CHANNEL_CONFIG[type].loop) return;
+  if (track?.source !== "youtube" || state.soundtrack.editorMode || !AUDIO_CHANNEL_CONFIG[type].loop) return;
   const channel = getAudioChannel(type);
   if (channel.standbyTrackId === track.id && (channel.standbyReady || channel.standbyWarming)) return;
 
@@ -1195,7 +1226,7 @@ async function preloadTrack(type, track) {
 
 function preloadNextCue(type, afterIndex = -1) {
   const next = getNextCueTrack(type, afterIndex);
-  if (!next) {
+  if (next?.track.source !== "youtube") {
     cancelStandbyPreload(type);
     return;
   }
@@ -1333,6 +1364,7 @@ async function syncSoundtrackPlayback(type) {
     channel.paused = true;
     channel.manualPause = true;
     channel.youtubePlayer?.pauseVideo?.();
+    channel.nativeAudio?.pause();
     setSoundtrackStatus(type, `No ${AUDIO_CHANNEL_CONFIG[type].label.toLowerCase()} loaded.`);
     updateQuickToolButton();
     return;
@@ -1340,11 +1372,58 @@ async function syncSoundtrackPlayback(type) {
 
   try {
     if (track.source === "youtube") {
+      channel.nativeAudio?.pause();
       if (activatePreloadedTrack(type, track)) return;
       await ensureYouTubePlayer(type, track, token);
       return;
     }
+    channel.youtubePlayer?.pauseVideo?.();
+    if (channel.mode !== "mp3" || channel.activeKey !== track.id) {
+      channel.nativeAudio?.pause();
+      const audio = new Audio(track.url);
+      const startSeconds = track.startSeconds;
+      const nextTrack = getAudioQueue(type).find((item) => item.id === track.nextTrackId && item.source === "mp3");
+      const shouldLoop = AUDIO_CHANNEL_CONFIG[type].loop;
+      audio.loop = shouldLoop && !nextTrack && !startSeconds;
+      const initialPosition = channel.nativePositions.get(track.id) ?? startSeconds;
+      if (initialPosition > 0) audio.currentTime = initialPosition;
+      channel.nativeAudio = audio;
+      const isCurrent = () => channel.nativeAudio === audio && channel.activeKey === track.id && channel.mode === "mp3";
+      const stop = (message) => {
+        if (!isCurrent()) return;
+        channel.paused = true;
+        setSoundtrackStatus(type, message);
+        persistSoundtrackUi();
+      };
+      audio.addEventListener("ended", () => {
+        if (!isCurrent() || channel.paused || channel.manualPause) return;
+        if (nextTrack && shouldLoop) {
+          playSoundtrackById(nextTrack.id, { source: "track-end" });
+        } else if (shouldLoop && startSeconds > 0) {
+          audio.currentTime = startSeconds;
+          void syncSoundtrackPlayback(type);
+        } else {
+          stop(`Finished: ${track.label}`);
+        }
+      });
+      audio.addEventListener("error", () => stop(`Could not load: ${track.label}`));
+    }
+    channel.mode = "mp3";
+    channel.ready = true;
+    channel.activeKey = track.id;
+    applySoundtrackVolume(type);
+    if (!channel.paused) await channel.nativeAudio.play();
+    if (token === channel.syncToken && !channel.paused) {
+      setSoundtrackStatus(type, `Now playing: ${track.label}`);
+    }
   } catch (error) {
+    if (token !== channel.syncToken) return;
+    if (track.source === "mp3") {
+      channel.paused = true;
+      setSoundtrackStatus(type, error.name === "NotAllowedError" ? `Press play to hear ${track.label}.` : `Could not play: ${track.label}`);
+      persistSoundtrackUi();
+      return;
+    }
     state.saveStatus = `${AUDIO_CHANNEL_CONFIG[type].label} error: ${String(error.message || error)}`;
     setSoundtrackStatus(type, `${AUDIO_CHANNEL_CONFIG[type].label} could not be loaded.`);
     updateQuickToolButton();
@@ -1386,6 +1465,7 @@ function activateSoundtrackQueue(chapterId, queue, options = {}) {
     if (contextChanged || queueChanged || modeChanged || timelineChanged) {
       clearSoundtrackRecovery(type);
       cancelStandbyPreload(type);
+      channel.nativePositions.clear();
       channel.syncToken += 1;
       channel.currentIndex = 0;
       channel.currentCueIndex = -1;
@@ -1395,6 +1475,7 @@ function activateSoundtrackQueue(chapterId, queue, options = {}) {
       channel.activeKey = "";
       channel.recoveryAttempts = 0;
       channel.youtubePlayer?.pauseVideo?.();
+      channel.nativeAudio?.pause();
     }
 
     if (!nextQueues[type].length) {
@@ -1430,12 +1511,12 @@ function activateSoundtrackQueue(chapterId, queue, options = {}) {
   observeSoundtrackCues();
 }
 
-function observeSoundtrackCues() {
+function observeSoundtrackCues(root = null, rootMargin = "-20% 0px -55% 0px") {
   if (state.soundtrack.editorMode) {
     return;
   }
 
-  const cues = [...document.querySelectorAll("[data-music-trigger], [data-music-end]")];
+  const cues = [...(root ?? document).querySelectorAll(".music-cue[data-music-trigger], .music-end-cue[data-music-end]")];
   const allTracks = Object.values(state.soundtrack.queues).flat();
   if (!cues.length || !allTracks.length) {
     return;
@@ -1446,7 +1527,9 @@ function observeSoundtrackCues() {
     (entries) => {
       const visibleCues = entries
         .filter((entry) => entry.isIntersecting)
-        .sort((a, b) => b.intersectionRatio - a.intersectionRatio);
+        .sort((a, b) => root
+          ? cues.indexOf(b.target) - cues.indexOf(a.target)
+          : b.intersectionRatio - a.intersectionRatio);
       const triggeredTypes = new Set();
       visibleCues.forEach((entry) => {
         const endType = entry.target?.dataset?.musicEnd;
@@ -1467,8 +1550,8 @@ function observeSoundtrackCues() {
       });
     },
     {
-      root: null,
-      rootMargin: "-20% 0px -55% 0px",
+      root,
+      rootMargin,
       threshold: [0, 0.35, 0.75],
     },
   );
@@ -1494,6 +1577,7 @@ function deactivateSoundtrackQueue() {
     channel.recoveryAttempts = 0;
     channel.cueMode = false;
     channel.youtubePlayer?.pauseVideo?.();
+    channel.nativeAudio?.pause();
   });
   clearSoundtrackUi();
   saveStoredSoundtrackState();
@@ -1571,8 +1655,7 @@ function renderVideoEmbed(videoId, videos) {
 
 function renderChapterImageFrame(imageHtml) {
   return `
-    <figure class="chapter-image-frame is-fill" data-image-view="fill" data-auto-image-view="true">
-      <button class="small-button image-view-toggle" type="button" data-action="toggle-image-view" title="Toggle image view">Desired</button>
+    <figure class="chapter-image-frame">
       ${imageHtml}
     </figure>
   `;
@@ -1651,9 +1734,13 @@ function buildDialogCharacterMap(characters = []) {
 
 function renderInlineDialogMarkdown(value) {
   return escapeHtml(String(value ?? ""))
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>')
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, renderMarkdownLink)
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
     .replace(/\*(.+?)\*/g, "<em>$1</em>");
+}
+
+function renderMarkdownLink(match, label, url) {
+  return isSafeUrl(url) ? `<a href="${url}" target="_blank" rel="noreferrer">${label}</a>` : label;
 }
 
 function renderDialogBlock(dialog, characters) {
@@ -1697,7 +1784,7 @@ function renderMarkdown(markdown, options = {}) {
     /!\[([^\]]*)\]\(([^)]+)\)/g,
     (_, alt, src) => renderMarkdownImage(alt, src),
   );
-  const linked = imageified.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+  const linked = imageified.replace(/\[([^\]]+)\]\(([^)]+)\)/g, renderMarkdownLink);
   const bolded = linked.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
   const italicized = bolded.replace(/\*(.+?)\*/g, "<em>$1</em>");
   const cueIndexes = { soundtrack: 0, ambience: 0 };
@@ -1717,10 +1804,10 @@ function renderMarkdown(markdown, options = {}) {
     })
     .replace(/\[video:\s*([^\]]+)\]/gi, (_, videoId) => renderVideoEmbed(videoId, videos))
     .replace(/ULUNAVIR_DIALOG_BLOCK_(\d+)/g, (_, index) => renderDialogBlock(dialogs[Number(index)], characters));
-  const headings = musicMarked
-    .replace(/^### (.*)$/gm, "<h3>$1</h3>")
-    .replace(/^## (.*)$/gm, "<h2>$1</h2>")
-    .replace(/^# (.*)$/gm, "<h1>$1</h1>");
+  const headings = musicMarked.replace(/^(#{1,3}) (.*)$/gm, (_, marks, title) => {
+    const level = marks.length + (options.chapterReader ? 1 : 0);
+    return `<h${level}>${title}</h${level}>`;
+  });
 
   const listNormalized = headings.replace(/(?:^|\n)- (.*(?:\n- .*)*)/g, (match) => {
     const items = match
@@ -1735,6 +1822,9 @@ function renderMarkdown(markdown, options = {}) {
   return listNormalized
     .split(/\n{2,}/)
     .map((block) => {
+      if (options.chapterReader && /^-{3,}$/.test(block.trim())) {
+        return '<hr class="folio-scene-break" />';
+      }
       if (/^<(h\d|ul|ol|pre|p|blockquote|table|hr|br|figure|div)\b/.test(block.trim())) {
         return block;
       }
@@ -1781,14 +1871,15 @@ function renderChapterBody(chapter, fallback, options = {}) {
 
   if (mode === "html") {
     const background = getChapterHtmlBackground(chapter);
+    const lightSurface = isLightColor(background);
     const styles = [];
     if (background) {
       styles.push(`background-color: ${background}`);
-      if (isLightColor(background)) {
+      if (lightSurface) {
         styles.push("color: #1d1712");
       }
     }
-    return `<div class="html-document-surface" ${styles.length ? `style="${escapeHtml(styles.join("; "))}"` : ""}>${renderHtmlDocument(body)}</div>`;
+    return `<div class="html-document-surface ${lightSurface ? "is-light" : ""}" ${styles.length ? `style="${escapeHtml(styles.join("; "))}"` : ""}>${renderHtmlDocument(body)}</div>`;
   }
 
   return renderMarkdown(body, {
@@ -1796,15 +1887,16 @@ function renderChapterBody(chapter, fallback, options = {}) {
     videos: buildVideoMap(chapter?.videos ?? []),
     characters: buildDialogCharacterMap(chapter?.characters ?? []),
     showMusicCues: Boolean(options.showMusicCues),
+    chapterReader: options.chapterReader,
   });
 }
 
 function getChapterTextStats(body = "", mode = "markdown") {
   let text = String(body ?? "");
   if (mode === "html") {
-    const wrapper = document.createElement("div");
-    wrapper.innerHTML = text;
-    text = wrapper.textContent ?? "";
+    const documentTemplate = document.createElement("template");
+    documentTemplate.innerHTML = text;
+    text = documentTemplate.content.textContent ?? "";
   } else {
     text = text
       .replace(/```[\s\S]*?```/g, " ")
@@ -2161,8 +2253,8 @@ function updateChapterPreviewFromEditor() {
   draft.soundtracks = Object.values(state.soundtrack.queues).flat();
   draft.characters = state.editorCharacters;
   preview.dataset.previewMode = draft.renderMode;
-  preview.innerHTML = renderChapterBody(draft, draft.renderMode === "html" ? "" : "*Start writing to preview your chapter here.*", { showMusicCues: true });
-  initializeChapterImageViews(preview);
+  preview.innerHTML = renderChapterBody(draft, draft.renderMode === "html" ? "" : "*Start writing to preview your chapter here.*", { chapterReader: true, showMusicCues: true });
+  initializeChapterImages(preview);
   clearSoundtrackCueObserver();
   observeSoundtrackCues();
   const statsNode = document.querySelector("#chapter-text-stats");
@@ -2272,20 +2364,24 @@ function uniqueTags(stories) {
 }
 
 function renderQuickTools(content = "") {
-  return `
-    <aside class="quick-tools">
+  return content ? `
+    <aside class="quick-tools" aria-label="Chapter audio">
       <div class="quick-tools-frame">
-        <div class="quick-tools-label">Quick Tools</div>
-        <div class="quick-tools-body">
-          ${content || '<div class="quick-tools-empty">No tools</div>'}
-        </div>
+        <div class="quick-tools-label">Audio</div>
+        <div class="quick-tools-body">${content}</div>
       </div>
     </aside>
-  `;
+  ` : "";
 }
 
-function layout(content, activeTab, quickToolsContent = "") {
+function layout(content, activeTab, quickToolsContent = "", keepCinematicFullscreen = false) {
+  closeReaderViews(keepCinematicFullscreen);
+  disconnectReaderProgress?.();
+  disconnectReaderProgress = undefined;
   const chapterEditor = content.includes('class="editor-shell"');
+  const editorPanels = chapterEditor && appRoot.querySelector(".editor-shell")?.dataset.chapterId === state.route.params.chapterId
+    ? new Set([...appRoot.querySelectorAll(".editor-disclosure[open]")].map((panel) => panel.dataset.panel))
+    : new Set();
   const user = getUser();
   const readerSettings = getReaderSettings(user);
   const readerStyle = `--reader-font-size:${readerSettings.fontSize}px;--reader-line-height:${readerSettings.lineHeight};--reader-width:${readerSettings.width}px;`;
@@ -2308,26 +2404,24 @@ function layout(content, activeTab, quickToolsContent = "") {
     : "";
 
   appRoot.innerHTML = `
-    <div class="app-shell" style="${readerStyle}">
+    <div class="app-shell ${quickToolsContent ? "has-quick-tools" : ""}" style="${readerStyle}">
       <aside class="sidebar">
         <div>
-          <div class="brand">
-            <div class="brand-mark">SF</div>
-            <div class="brand-text">
-              <h1>Ulunavir Tales</h1>
-              <p>Creator workspace</p>
-            </div>
-          </div>
-          <nav class="nav-list">
+          <a class="brand" href="#/" aria-label="Ulunavir Tales, home">
+            <span class="brand-mark" aria-hidden="true">✧</span>
+            <span class="brand-text">Ulunavir <span>Tales</span></span>
+          </a>
+          <nav class="nav-list" aria-label="Main navigation">
             ${navLink("/", "Main Menu", activeTab === "home")}
+            ${navLink("/browser", "Library", activeTab === "browser")}
             ${navLink("/creator", "Creator", activeTab === "creator")}
-            ${navLink("/browser", "Browser", activeTab === "browser")}
           </nav>
         </div>
-        <div class="stack">
-          <button class="notice account-card" data-action="open-settings" ${user ? "" : "disabled"}>
+        <div class="sidebar-account stack">
+          <button class="notice account-card" data-action="open-settings" ${user ? 'aria-label="Account and reader settings"' : "disabled"}>
             <strong>${escapeHtml(getDisplayName(user))}</strong>
             <div class="muted">${escapeHtml(user?.email ?? (state.authClient?.mode === "firebase" ? "Sign in to create and manage stories" : "Local demo mode"))}</div>
+            <span class="compact-account-label" aria-hidden="true">Settings</span>
           </button>
           <button class="login-button" data-action="toggle-login">
             ${state.currentUser ? "Log out" : "Log in"}
@@ -2344,53 +2438,22 @@ function layout(content, activeTab, quickToolsContent = "") {
     contentRoot.insertAdjacentHTML("afterbegin", `${statusNotice}${loadNotice}${authNotice}`);
   }
 
-  initializeChapterImageViews();
+  initializeChapterImages(appRoot);
   initializeEditorAnimatedAssetPreviews();
-}
-
-function setChapterImageView(frame, mode, explicit = true) {
-  const nextMode = mode === "desired" ? "desired" : "fill";
-  frame.dataset.imageView = nextMode;
-  if (explicit) {
-    frame.dataset.autoImageView = "false";
-  }
-  frame.classList.toggle("is-desired", nextMode === "desired");
-  frame.classList.toggle("is-fill", nextMode !== "desired");
-
-  const button = frame.querySelector("[data-action='toggle-image-view']");
-  if (button) {
-    button.textContent = nextMode === "desired" ? "Fill" : "Desired";
-    button.title = nextMode === "desired" ? "Switch to fill view" : "Switch to desired view";
-  }
-}
-
-function applyAutomaticChapterImageView(frame) {
-  if (frame.dataset.autoImageView === "false") {
-    return;
-  }
-
-  const image = frame.querySelector("img");
-  if (!image?.naturalWidth || !image?.naturalHeight) {
-    return;
-  }
-
-  setChapterImageView(frame, image.naturalHeight > image.naturalWidth ? "desired" : "fill", false);
-}
-
-function initializeChapterImageViews(root = document) {
-  root.querySelectorAll(".chapter-image-frame").forEach((frame) => {
-    const image = frame.querySelector("img");
-    if (!image) {
-      return;
+  for (const image of appRoot.querySelectorAll(".archive-cover")) {
+    const showFallback = () => {
+      image.closest(".archive-hero").classList.remove("has-archive-cover");
+      image.remove();
+    };
+    if (image.complete && !image.naturalWidth) {
+      showFallback();
+    } else {
+      image.addEventListener("error", showFallback, { once: true });
     }
-
-    if (image.complete) {
-      applyAutomaticChapterImageView(frame);
-      return;
-    }
-
-    image.addEventListener("load", () => applyAutomaticChapterImageView(frame), { once: true });
-  });
+  }
+  for (const panel of appRoot.querySelectorAll(".editor-disclosure")) {
+    panel.open = editorPanels.has(panel.dataset.panel);
+  }
 }
 
 const TRANSPARENT_ASSET_PIXEL = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
@@ -2467,7 +2530,7 @@ async function renderSettings() {
       <div class="stack">
         <div class="page-title">
           <div>
-            <h2>Settings</h2>
+            <h1>Settings</h1>
             <p class="muted">Manage how your author profile appears inside Ulunavir Tales.</p>
           </div>
         </div>
@@ -2529,20 +2592,18 @@ async function renderSettings() {
 }
 
 function navLink(path, label, active) {
-  return `<a class="nav-link ${active ? "is-active" : ""}" href="#${path}"><span>${label}</span></a>`;
+  return `<a class="nav-link ${active ? "is-active" : ""}" href="#${path}" ${active ? 'aria-current="page"' : ""}><span>${label}</span></a>`;
 }
 
 function heroCard() {
   return `
-    <section class="hero">
-      <div class="stack">
-        <div class="status-pill">Static frontend, Firestore-ready data model</div>
-        <div>
-          <h2>Build stories, arcs, and chapters from one focused workspace.</h2>
-          <p class="muted">
-            This first version already supports creator and browser flows, story visibility,
-            chapter editing in markdown, and drag-and-drop assets in local mode.
-          </p>
+    <section class="archive-hero home-hero">
+      <div class="archive-hero-content">
+        <h1>Ulunavir <em>Tales</em></h1>
+        <p>Discover stories from other creators, or write a world of your own.</p>
+        <div class="card-actions">
+          <a class="primary-button" href="#/browser">Explore the library</a>
+          <a class="ghost-button" href="#/creator">Creator workspace</a>
         </div>
       </div>
     </section>
@@ -2600,22 +2661,6 @@ async function renderHome() {
       <div class="stack">
         ${heroCard()}
         ${renderIncomingTransferPanel(transfers)}
-        <section class="grid cols-2">
-          <article class="panel">
-            <h3>Main Menu</h3>
-            <p class="muted">
-              Start from the creator workspace to make stories, organize arcs, and draft
-              chapters. Use the browser to explore public stories grouped by creator.
-            </p>
-          </article>
-          <article class="panel">
-            <h3>Storage Plan</h3>
-            <p class="muted">
-              Markdown chapter text fits cleanly in Firestore documents. Image uploads should
-              move to object storage behind a Vercel endpoint in the next step.
-            </p>
-          </article>
-        </section>
       </div>
     `,
     "home",
@@ -2678,17 +2723,17 @@ async function renderCreator() {
       <div class="stack">
         <div class="page-title">
           <div>
-            <h2>Creator</h2>
-            <p class="muted">Manage your stories, search by title, and filter by tags.</p>
+            <h1>Creator</h1>
+            <p class="muted">Manage your stories and the collections you help edit.</p>
           </div>
-          <button class="primary-button" data-action="create-story" ${user ? "" : "disabled"}>Create</button>
+          <button class="primary-button" data-action="create-story" ${user ? "" : "disabled"}>Create story</button>
         </div>
         ${renderIncomingTransferPanel(transfers)}
         ${loginNotice}
-        <section class="panel stack">
+        <section class="creator-filters stack" aria-label="Filter your stories">
           <div class="search-row">
-            <input id="story-search" placeholder="Search by story title or tag" value="${escapeHtml(search)}" />
-            <select id="story-tag-filter">
+            <input id="story-search" type="search" aria-label="Search stories by title or tag" placeholder="Search by title or tag" value="${escapeHtml(search)}" />
+            <select id="story-tag-filter" aria-label="Filter stories by tag">
               <option value="">All tags</option>
               ${tags.map((entry) => `<option value="${escapeHtml(entry)}" ${tag === entry ? "selected" : ""}>${escapeHtml(entry)}</option>`).join("")}
             </select>
@@ -2698,28 +2743,25 @@ async function renderCreator() {
             ${tags.map((entry) => `<a class="pill" href="#/creator?tag=${encodeURIComponent(entry)}">${escapeHtml(entry)}</a>`).join("")}
           </div>
         </section>
-        <section class="panel stack">
+        <section class="creator-collection stack">
           <div class="section-header">
-            <div>
-              <h3>Your Stories</h3>
-              <p class="muted">Stories where you are the author.</p>
-            </div>
-            <span class="pill">${filtered.length} story(s)</span>
+            <h2>Your stories</h2>
+            <span class="entity-count">${filtered.length} ${filtered.length === 1 ? "story" : "stories"}</span>
           </div>
-          <div class="story-list">
+          <div class="creator-story-list">
             ${filtered.length ? filtered.map((story) => renderStoryCard(story, { authorView: true })).join("") : '<div class="empty-state">No stories match this filter yet.</div>'}
           </div>
         </section>
-        <section class="panel stack">
+        <section class="creator-collection stack">
           <div class="section-header">
             <div>
-              <h3>Editor Permission</h3>
-              <p class="muted">${isAdmin() ? "All stories available through your administrator access." : "Stories where the author has added you as an editor."}</p>
+              <h2>Stories you can edit</h2>
+              ${isAdmin() ? '<p class="muted">All stories available through your administrator access.</p>' : ""}
             </div>
-            <span class="pill">${editorStories.length} story(s)</span>
+            <span class="entity-count">${editorStories.length} ${editorStories.length === 1 ? "story" : "stories"}</span>
           </div>
-          <div class="story-list">
-            ${editorStories.length ? editorStories.map((story) => renderStoryCard(story, { editorView: true })).join("") : '<div class="empty-state">No editor permissions yet.</div>'}
+          <div class="creator-story-list">
+            ${editorStories.length ? editorStories.map((story) => renderStoryCard(story, { editorView: true })).join("") : '<div class="empty-state">No shared stories yet.</div>'}
           </div>
         </section>
       </div>
@@ -2732,6 +2774,17 @@ function getCoverMode(item) {
   return ["fit", "stretch"].includes(item?.coverImageMode) ? item.coverImageMode : "fill";
 }
 
+function renderArchiveHero(covers, content, className = "") {
+  const cover = covers.find((item) => item?.coverImageUrl);
+  const coverUrl = cover ? getDisplayImageUrl(cover.coverImageUrl) : "";
+  return `
+    <header class="archive-hero ${className} ${coverUrl ? "has-archive-cover" : ""}">
+      ${coverUrl ? `<img class="archive-cover cover-${getCoverMode(cover)}" src="${escapeHtml(coverUrl)}" alt="" />` : ""}
+      <div class="archive-hero-content">${content}</div>
+    </header>
+  `;
+}
+
 function renderCoverMedia(item, options = {}) {
   const coverUrl = item?.coverImageUrl ? getDisplayImageUrl(item.coverImageUrl) : "";
   const coverMode = getCoverMode(item);
@@ -2739,37 +2792,34 @@ function renderCoverMedia(item, options = {}) {
   return `
     <div class="chapter-cover entity-cover cover-mode-${coverMode} ${coverUrl ? "has-cover" : "no-cover"}">
       ${coverUrl
-        ? `<img src="${escapeHtml(coverUrl)}" alt="Cover for ${escapeHtml(title)}" />`
-        : `<div class="chapter-cover-placeholder" aria-hidden="true"><span>${options.placeholder ?? "✦"}</span></div>`}
+        ? `<img src="${escapeHtml(coverUrl)}" alt="Cover for ${escapeHtml(title)}" loading="lazy" />`
+        : '<div class="chapter-cover-placeholder" aria-hidden="true"></div>'}
       ${options.badge ?? ""}
     </div>
   `;
 }
 
 function renderStoryCard(story, options = {}) {
-  const browserView = Boolean(options.browserView);
-  const storyUrl = `#/stories/${story.id}${browserView ? "?view=browser" : ""}`;
+  const canDelete = options.authorView || (options.editorView && isAdmin());
+  const count = story.arcs.length;
   return `
-    <article class="chapter-card entity-card story-cover-card">
-      ${renderCoverMedia(story, {
-        placeholder: "◆",
-        badge: `<span class="status-pill cover-card-badge">${escapeHtml(story.visibility)}</span>`,
-      })}
-      <h3 class="chapter-card-title">${escapeHtml(story.title || "Untitled story")}</h3>
-      ${options.editorView || browserView ? `<p class="muted entity-card-byline">by ${escapeHtml(story.creatorName)}</p>` : ""}
-      <p class="muted chapter-card-date">Updated ${formatDate(story.updatedAt)}</p>
-      <div class="chip-row entity-card-tags">
-        ${story.tags.map((tag) => `<span class="pill">${escapeHtml(tag)}</span>`).join("")}
-      </div>
-      <div class="entity-card-meta">
-        <span class="pill">${story.arcs.length} arc(s)</span>
-      </div>
-      ${options.authorView || (options.editorView && isAdmin()) ? `
-        <div class="entity-card-actions" aria-label="Story actions">
-          <button class="small-button chapter-icon-button danger-icon" title="Delete story" aria-label="Delete story" data-action="delete-story" data-story-id="${story.id}">🗑</button>
+    <article class="creator-story">
+      <a class="library-volume" href="#/stories/${story.id}">
+        ${story.coverImageUrl ? renderCoverMedia(story) : '<span class="library-volume-mark" aria-hidden="true">✧</span>'}
+        <div class="library-volume-information">
+          <h3>${escapeHtml(story.title || "Untitled story")}</h3>
+          <div class="library-volume-tags">
+            ${options.editorView ? `<span>By ${escapeHtml(story.creatorName)}</span>` : ""}
+            <span>Updated ${formatDate(story.updatedAt)}</span>
+          </div>
+          ${story.tags.length ? `<div class="library-volume-tags">${story.tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}</div>` : ""}
         </div>
-      ` : ""}
-      <a class="primary-button chapter-open-button" href="${storyUrl}"><span aria-hidden="true">&#128214;</span> ${browserView ? "Read Story" : "Open Story"}</a>
+        <div class="library-volume-end">
+          <span class="status-pill">${escapeHtml(story.visibility)}</span>
+          <span class="entity-count">${count} ${count === 1 ? "arc" : "arcs"}</span>
+        </div>
+      </a>
+      ${canDelete ? `<button class="small-button chapter-icon-button danger-icon" title="Delete story" aria-label="Delete ${escapeHtml(story.title || "story")}" data-action="delete-story" data-story-id="${story.id}">🗑</button>` : ""}
     </article>
   `;
 }
@@ -2777,68 +2827,144 @@ function renderStoryCard(story, options = {}) {
 async function renderBrowser() {
   const stories = await state.adapter.listBrowserStories(getUser()?.id);
   const query = getRouteQuery();
-  const groupByCreator = query.get("group") !== "flat";
-  const creatorFilter = query.get("creator") ?? "";
-  const filtered = creatorFilter ? stories.filter((story) => story.creatorName === creatorFilter) : stories;
-  const creators = [...new Set(stories.map((story) => story.creatorName))];
-
-  let body = "";
-
-  if (!filtered.length) {
-    body = '<div class="empty-state">No public stories are available yet.</div>';
-  } else if (groupByCreator) {
-    body = creators
-      .filter((creator) => !creatorFilter || creator === creatorFilter)
-      .map((creator) => {
-        const creatorStories = filtered.filter((story) => story.creatorName === creator);
-        if (!creatorStories.length) {
-          return "";
-        }
-
-        return `
-          <section class="panel stack">
-            <div class="section-header">
-              <h3>${escapeHtml(creator)}</h3>
-              <span class="pill">${creatorStories.length} public stories</span>
-            </div>
-            <div class="story-list">${creatorStories.map(renderBrowserStoryCard).join("")}</div>
-          </section>
-        `;
-      })
-      .join("");
-  } else {
-    body = `<section class="story-list">${filtered.map(renderBrowserStoryCard).join("")}</section>`;
-  }
-
+  const creators = [...new Set(stories.map((story) => story.creatorName || "Unknown author"))].sort((a, b) => a.localeCompare(b));
+  const creatorFilter = creators.includes(query.get("creator")) ? query.get("creator") : "";
   layout(
     `
-      <div class="stack">
-        <div class="page-title">
+      <div class="stack library-page">
+        <header class="library-intro">
           <div>
-            <h2>Browser</h2>
-            <p class="muted">Explore public stories and browse them by creator.</p>
+            <h1>Story library</h1>
+            <p class="muted">Discover public stories by title, author, or tag.</p>
           </div>
-          <div class="toolbar">
-            <select id="browser-creator-filter">
-              <option value="">All creators</option>
+        </header>
+        <form class="library-discovery" role="search" aria-label="Search the library">
+          <label class="library-search">
+            <span>Search stories</span>
+            <input id="library-search" name="q" type="search" autocomplete="off" placeholder="Title, author, or tag" value="${escapeHtml(query.get("q") ?? "")}" />
+          </label>
+          <label>
+            <span>Author</span>
+            <select id="browser-creator-filter" name="creator">
+              <option value="">All authors</option>
               ${creators.map((creator) => `<option value="${escapeHtml(creator)}" ${creatorFilter === creator ? "selected" : ""}>${escapeHtml(creator)}</option>`).join("")}
             </select>
-            <select id="browser-group-mode">
-              <option value="grouped" ${groupByCreator ? "selected" : ""}>Grouped by creator</option>
-              <option value="flat" ${groupByCreator ? "" : "selected"}>Flat list</option>
+          </label>
+          <label>
+            <span>View</span>
+            <select id="browser-group-mode" name="group">
+              <option value="flat">All stories</option>
+              <option value="grouped" ${query.get("group") === "grouped" ? "selected" : ""}>By author</option>
             </select>
-            <button class="ghost-button" data-action="apply-browser-filters">Apply</button>
-          </div>
-        </div>
-        ${body}
+          </label>
+        </form>
+        <section class="library-results" aria-label="Library results">
+          <p class="library-result-status" role="status" aria-atomic="true"></p>
+          <div class="library-shelves"></div>
+          <button type="button" class="ghost-button library-more" hidden>Show more stories</button>
+        </section>
       </div>
     `,
     "browser",
   );
+  initializeLibrarySearch(stories);
 }
 
-function renderBrowserStoryCard(story) {
-  return renderStoryCard(story, { browserView: true });
+function normalizeLibrarySearch(value) {
+  return value.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").replaceAll("ı", "i");
+}
+
+function initializeLibrarySearch(stories) {
+  const form = appRoot.querySelector(".library-discovery");
+  const search = form.elements.q;
+  const author = form.elements.creator;
+  const grouping = form.elements.group;
+  const status = appRoot.querySelector(".library-result-status");
+  const shelves = appRoot.querySelector(".library-shelves");
+  const more = appRoot.querySelector(".library-more");
+  const pageSize = 24;
+  let shown = pageSize;
+  const searchable = stories.map((story) => ({
+    story,
+    creator: story.creatorName || "Unknown author",
+    text: normalizeLibrarySearch(`${story.title} ${story.creatorName || "Unknown author"} ${story.tags.join(" ")}`),
+  }));
+
+  const update = (append = false) => {
+    const words = normalizeLibrarySearch(search.value.trim()).split(/\s+/).filter(Boolean);
+    let matches = searchable.filter((row) => (!author.value || row.creator === author.value) && words.every((word) => row.text.includes(word)));
+    const grouped = grouping.value === "grouped";
+    if (grouped) matches = matches.slice().sort((a, b) => a.creator.localeCompare(b.creator));
+    const visible = matches.slice(0, shown);
+    const statusText = matches.length > shown
+      ? `Showing ${visible.length} of ${matches.length} stories`
+      : words.length || author.value
+        ? `${matches.length} ${matches.length === 1 ? "story" : "stories"} found`
+        : `${matches.length} public ${matches.length === 1 ? "story" : "stories"}`;
+    if (status.textContent !== statusText) status.textContent = statusText;
+    const sections = new Map();
+    for (const row of visible) {
+      const key = grouped ? row.creator : "";
+      if (!sections.has(key)) sections.set(key, []);
+      sections.get(key).push(row.story);
+    }
+    shelves.innerHTML = [...sections].map(([name, entries]) => `
+      <section class="catalog-shelf" ${name ? "" : 'aria-label="Public stories"'}>
+        ${name ? `<h2>${escapeHtml(name)}</h2>` : ""}
+        <div class="catalog-grid">${entries.map((story) => renderBrowserStoryCard(story, !grouped)).join("")}</div>
+      </section>
+    `).join("");
+    if (!matches.length) {
+      shelves.innerHTML = `<div class="library-empty">
+        <h2>${stories.length ? "No matching stories" : "No public stories yet"}</h2>
+        ${stories.length ? '<button type="button" class="ghost-button" data-library-reset>Clear filters</button>' : ""}
+      </div>`;
+    }
+    more.hidden = matches.length <= shown;
+    if (append) shelves.querySelectorAll(".catalog-story")[shown - pageSize]?.focus();
+  };
+  const apply = () => {
+    shown = pageSize;
+    const params = new URLSearchParams();
+    if (search.value.trim()) params.set("q", search.value.trim());
+    if (author.value) params.set("creator", author.value);
+    if (grouping.value === "grouped") params.set("group", "grouped");
+    const filterHash = `#/browser${params.size ? `?${params}` : ""}`;
+    if (window.location.hash !== filterHash) window.history.replaceState(window.history.state, "", filterHash);
+    update();
+  };
+  form.addEventListener("submit", (event) => { event.preventDefault(); apply(); });
+  search.addEventListener("input", apply);
+  author.addEventListener("change", apply);
+  grouping.addEventListener("change", apply);
+  shelves.addEventListener("click", (event) => {
+    if (!event.target.closest("[data-library-reset]")) return;
+    search.value = "";
+    author.value = "";
+    grouping.value = "flat";
+    apply();
+    search.focus();
+  });
+  more.addEventListener("click", () => { shown += pageSize; update(true); });
+  update();
+}
+
+function renderBrowserStoryCard(story, showCreator) {
+  const count = story.arcs.length;
+  return `
+    <a class="catalog-story" href="#/stories/${story.id}?view=browser">
+      ${renderCoverMedia(story)}
+      <div class="catalog-story-copy">
+        <h3>${escapeHtml(story.title || "Untitled story")}</h3>
+        ${showCreator ? `<p class="muted">By ${escapeHtml(story.creatorName || "Unknown author")}</p>` : ""}
+        ${story.tags.length ? `<ul class="catalog-tags" aria-label="Story tags">${story.tags.map((tag) => `<li>${escapeHtml(tag)}</li>`).join("")}</ul>` : ""}
+        <div class="catalog-story-foot">
+          <span>${count} ${count === 1 ? "arc" : "arcs"}</span>
+          <span class="catalog-read">Read story</span>
+        </div>
+      </div>
+    </a>
+  `;
 }
 
 function renderEditorChips(story, editable = false) {
@@ -2882,27 +3008,39 @@ async function renderStoryPage(storyId) {
   if (!canReadStory(story)) {
     return renderMissing("This story is private.");
   }
+  const readingView = browserView || !editable;
 
   layout(
     `
       <div class="stack">
         ${breadcrumbs([
-          [browserView ? "#/browser" : "#/creator", browserView ? "Browser" : "Creator"],
+          [readingView ? "#/browser" : "#/creator", readingView ? "Library" : "Creator"],
           ["", story.title],
         ])}
+        ${readingView ? renderArchiveHero([story], `
+          <div class="folio-kicker">Story</div>
+          <h1>${escapeHtml(story.title)}</h1>
+          <p>By ${escapeHtml(story.creatorName)}</p>
+          <div class="card-actions">
+            ${story.tags.map((tag) => `<span class="pill">${escapeHtml(tag)}</span>`).join("")}
+            ${editable ? `<a class="ghost-button" href="#/stories/${story.id}">Edit story</a>` : ""}
+          </div>
+        `, "story-masthead") : `
         <div class="page-title">
           <div>
-            <h2>${escapeHtml(story.title)}</h2>
+            <h1>${escapeHtml(story.title)}</h1>
             <p class="muted">Set visibility, manage arcs, and organize the reading order.</p>
           </div>
           <div class="card-actions">
-            ${browserView && editable ? '<a class="ghost-button" href="#/stories/' + story.id + '">Edit</a>' : ""}
             ${editable && !browserView ? '<button class="ghost-button" data-action="export-story" data-story-id="' + story.id + '">Export</button>' : ""}
             ${owner && !browserView ? '<button class="ghost-button" type="button" data-action="add-story-editor" data-story-id="' + story.id + '">Add an Editor</button>' : ""}
             ${owner && !browserView ? '<button class="ghost-button" type="button" data-action="open-story-transfer" data-story-id="' + story.id + '">Transfer Ownership</button>' : ""}
             ${editable && !browserView ? '<button class="primary-button" data-action="create-arc" data-story-id="' + story.id + '">New arc</button>' : ""}
           </div>
         </div>
+        `}
+        ${editable ? `
+        ${readingView ? '<details class="story-settings-disclosure"><summary>Story settings</summary>' : ""}
         <section class="panel stack">
           <div class="inline-form">
             <input id="story-title-input" value="${escapeHtml(story.title)}" ${editable ? "" : "disabled"} />
@@ -2959,8 +3097,13 @@ async function renderStoryPage(storyId) {
             </div>
           ` : ""}
         </section>
-        <section class="nested-list arc-card-grid">
-          ${story.arcs.length ? story.arcs.map((arc, index) => renderArcCard(arc, story, editable, index, browserView)).join("") : '<div class="empty-state">No arcs yet. Create the first arc to start structuring this story.</div>'}
+        ${readingView ? "</details>" : ""}
+        ` : ""}
+        <section class="collection-section stack">
+          <h2>Story arcs</h2>
+          <div class="${readingView ? "archive-chapter-list" : "nested-list arc-card-grid"}">
+            ${story.arcs.length ? story.arcs.map((arc, index) => readingView ? renderArchiveArcRow(arc, story, index, editable) : renderArcCard(arc, story, editable, index)).join("") : `<div class="empty-state">${readingView ? "No arcs are available yet." : "No arcs yet. Create the first arc to start structuring this story."}</div>`}
+          </div>
         </section>
       </div>
     `,
@@ -2968,15 +3111,31 @@ async function renderStoryPage(storyId) {
   );
 }
 
+function renderArchiveArcRow(arc, story, index, editable) {
+  const count = arc.chapters.filter((chapter) => canReadChapter(chapter, editable)).length;
+  return `
+    <a class="archive-arc-entry" href="#/stories/${story.id}/arcs/${arc.id}?view=browser">
+      ${renderCoverMedia(arc)}
+      <div class="archive-arc-copy">
+        <span class="folio-kicker">Arc ${index + 1}</span>
+        <h3>${escapeHtml(arc.title || "Untitled arc")}</h3>
+        <span class="muted">${count} ${count === 1 ? "chapter" : "chapters"}</span>
+      </div>
+      <span class="archive-arc-link">Browse chapters</span>
+    </a>
+  `;
+}
+
 function renderArcCard(arc, story, owner, index, browserView = false) {
   const arcUrl = `#/stories/${story.id}/arcs/${arc.id}${browserView ? "?view=browser" : ""}`;
+  const chapterCount = browserView ? arc.chapters.filter(isChapterPublished).length : arc.chapters.length;
   return `
     <article class="chapter-card entity-card arc-cover-card">
-      ${renderCoverMedia(arc, { placeholder: "◇" })}
+      ${renderCoverMedia(arc)}
       <h3 class="chapter-card-title">${escapeHtml(arc.title || "Untitled arc")}</h3>
       <p class="muted chapter-card-date">Updated ${formatDate(arc.updatedAt)}</p>
       <div class="entity-card-meta">
-        <span class="pill">${arc.chapters.length} chapter(s)</span>
+        <span class="entity-count">${chapterCount} ${chapterCount === 1 ? "chapter" : "chapters"}</span>
       </div>
       ${owner && !browserView ? `
         <div class="entity-card-actions" aria-label="Arc actions">
@@ -2985,7 +3144,7 @@ function renderArcCard(arc, story, owner, index, browserView = false) {
           <button class="small-button chapter-icon-button danger-icon" title="Delete arc" aria-label="Delete arc" data-action="delete-arc" data-story-id="${story.id}" data-arc-id="${arc.id}">🗑</button>
         </div>
       ` : ""}
-      <a class="primary-button chapter-open-button" href="${arcUrl}"><span aria-hidden="true">&#128214;</span> Open Arc</a>
+      <a class="ghost-button chapter-open-button" href="${arcUrl}">${browserView ? "Browse chapters" : "Open arc"}</a>
     </article>
   `;
 }
@@ -3102,13 +3261,13 @@ function renderSoundtrackPanel(chapter) {
       <div class="section-header">
         <div>
           <h3>Soundtracks</h3>
-          <p class="muted">Add YouTube links that should play only for this chapter.</p>
+          <p class="muted">Add YouTube links or direct MP3 URLs for this chapter.</p>
         </div>
         <span class="pill">${soundtracks.length} track(s)</span>
       </div>
       <div class="inline-form soundtrack-form">
         <input id="soundtrack-label-input" placeholder="Optional label, for example Tavern Theme" />
-        <input id="soundtrack-url-input" placeholder="https://youtube.com/... or https://youtu.be/..." />
+        <input id="soundtrack-url-input" placeholder="YouTube or direct MP3 URL" />
         <select id="soundtrack-track-type-input" aria-label="Audio track">
           <option value="soundtrack" selected>Soundtrack</option>
           <option value="ambience">Ambience</option>
@@ -3212,15 +3371,14 @@ function renderChapterEngagementPanel(chapter, editable = false) {
     <section class="panel stack engagement-panel">
       <div class="section-header">
         <div>
-          <h3>Comments / Reactions</h3>
-          <p class="muted">Leave table chatter without changing the chapter text.</p>
+          <h2>Comments &amp; reactions</h2>
         </div>
       </div>
       <div class="reaction-row">
         ${emojis.map((emoji) => {
           const users = reactions[emoji] ?? [];
           const active = user?.id && users.includes(user.id);
-          return `<button class="ghost-button ${active ? "is-active" : ""}" data-action="toggle-reaction" data-chapter-id="${chapter.id}" data-emoji="${emoji}" ${user ? "" : "disabled"}>${emoji} ${users.length}</button>`;
+          return `<button class="ghost-button ${active ? "is-active" : ""}" aria-pressed="${Boolean(active)}" data-action="toggle-reaction" data-chapter-id="${chapter.id}" data-emoji="${emoji}" ${user ? "" : "disabled"}>${emoji} ${users.length}</button>`;
         }).join("")}
       </div>
       <div class="comment-list">
@@ -3242,7 +3400,7 @@ function renderChapterEngagementPanel(chapter, editable = false) {
       </div>
       ${user ? `
         <div class="inline-form">
-          <input id="chapter-comment-input" placeholder="Write a comment..." />
+          <input id="chapter-comment-input" aria-label="Comment" placeholder="Write a comment…" />
           <button class="ghost-button" data-action="add-comment" data-chapter-id="${chapter.id}">Add comment</button>
         </div>
       ` : '<div class="muted">Sign in to react or comment.</div>'}
@@ -3274,10 +3432,12 @@ function renderChapterQuickTools(soundtrackQueue, chapter) {
       style="--volume-fill: ${volumes[scope]}%;"
       title="${escapeHtml(label)} volume ${volumes[scope]}%"
       ${scope !== "master" && !queueTypes.has(scope) ? "disabled" : ""}
-    ><span class="quick-tool-icon">${icon}</span></button>
+      aria-label="${escapeHtml(label)} volume"
+      aria-expanded="${state.soundtrack.volumeOpen === scope}"
+    ><span class="quick-tool-icon" aria-hidden="true">${icon}</span></button>
     <div class="volume-popout" data-volume-popout="${scope}" ${state.soundtrack.volumeOpen === scope ? "" : "hidden"}>
       <strong>${escapeHtml(label)}</strong>
-      <input class="volume-slider" type="range" min="0" max="100" step="1" value="${volumes[scope]}" data-action="set-audio-volume" data-audio-volume="${scope}" />
+      <input class="volume-slider" type="range" aria-label="${escapeHtml(label)} volume" min="0" max="100" step="1" value="${volumes[scope]}" data-action="set-audio-volume" data-audio-volume="${scope}" />
       <div class="quick-tool-status" data-audio-volume-value="${scope}">${volumes[scope]}%</div>
     </div>
   `;
@@ -3292,7 +3452,7 @@ function renderChapterQuickTools(soundtrackQueue, chapter) {
         aria-pressed="${String(Boolean(active) && !channel.paused)}"
         title="${escapeHtml(`${channel.paused ? "Play" : "Pause"} ${AUDIO_CHANNEL_CONFIG[type].label}`)}"
         ${queueTypes.has(type) ? "" : "disabled"}
-      ><span class="quick-tool-icon">${icon}</span></button>
+      ><span class="quick-tool-icon" aria-hidden="true">${icon}</span></button>
     `;
   };
   return `
@@ -3321,19 +3481,23 @@ async function renderArcPage(storyId, arcId) {
   if (!canReadStory(story)) {
     return renderMissing("This story is private.");
   }
+  const readingView = browserView || !editable;
+  const readableChapters = (arc.chapters ?? []).filter((chapter) => canReadChapter(chapter, editable));
 
   const phaseSections = (arc.phases ?? []).map((phase) => {
     const visibleChapters = (phase.chapters ?? []).filter((chapter) => canReadChapter(chapter, editable, browserView));
-    if (browserView && !visibleChapters.length) {
+    if (readingView && !visibleChapters.length) {
       return "";
     }
     return `
       <section class="phase-block stack">
         ${renderPhaseHeader(phase, editable, browserView, arc.id)}
-        <div class="nested-list chapter-card-grid">
+        <div class="${readingView ? "archive-chapter-list" : "nested-list chapter-card-grid"}">
           ${
             visibleChapters.length
-              ? visibleChapters.map((chapter, index) => renderChapterCard(chapter, story, arc, editable, index, browserView, phase)).join("")
+              ? visibleChapters.map((chapter, index) => readingView
+                ? renderArchiveChapterRow(chapter, story, arc, readableChapters.findIndex((entry) => entry.id === chapter.id))
+                : renderChapterCard(chapter, story, arc, editable, index, browserView, phase)).join("")
               : '<div class="empty-state">No chapters in this phase yet.</div>'
           }
         </div>
@@ -3345,21 +3509,29 @@ async function renderArcPage(storyId, arcId) {
     `
       <div class="stack">
         ${breadcrumbs([
-          [browserView ? "#/browser" : editable ? "#/creator" : "#/browser", browserView ? "Browser" : editable ? "Creator" : "Browser"],
-          ["#/stories/" + story.id + (browserView ? "?view=browser" : ""), story.title],
+          [readingView ? "#/browser" : "#/creator", readingView ? "Library" : "Creator"],
+          ["#/stories/" + story.id + (readingView ? "?view=browser" : ""), story.title],
           ["", arc.title],
         ])}
+        ${readingView ? renderArchiveHero([arc, story], `
+          <div class="folio-kicker">${escapeHtml(story.title)}</div>
+          <h1>${escapeHtml(arc.title)}</h1>
+          <p>${readableChapters.length} ${readableChapters.length === 1 ? "chapter" : "chapters"}</p>
+          ${editable ? `<a class="ghost-button" href="#/stories/${story.id}/arcs/${arc.id}">Edit arc</a>` : ""}
+        `, "arc-masthead") : `
         <div class="page-title">
           <div>
-            <h2>${escapeHtml(arc.title)}</h2>
+            <h1>${escapeHtml(arc.title)}</h1>
             <p class="muted">Manage the chapter list and reading order for this arc.</p>
           </div>
           <div class="card-actions">
-            ${browserView && editable ? '<a class="ghost-button" href="#/stories/' + story.id + '/arcs/' + arc.id + '">Edit</a>' : ""}
             ${editable && !browserView ? '<button class="ghost-button" data-action="create-phase" data-arc-id="' + arc.id + '">New phase</button>' : ""}
+            ${editable && !browserView ? `<button class="ghost-button" type="button" data-action="open-chapter-import">Import Chapter</button>
+              <input type="file" id="arc-chapter-import" data-arc-id="${escapeHtml(arc.id)}" data-story-id="${escapeHtml(story.id)}" accept=".json,application/json" multiple hidden />` : ""}
             ${editable && !browserView ? '<button class="primary-button" data-action="create-chapter" data-arc-id="' + arc.id + '" data-story-id="' + story.id + '">New chapter</button>' : ""}
           </div>
         </div>
+        `}
         ${editable && !browserView ? `
           <section class="panel stack">
             <div class="inline-form">
@@ -3377,7 +3549,8 @@ async function renderArcPage(storyId, arcId) {
               </select>
             </div>
         </section>` : ""}
-        ${phaseSections || '<div class="empty-state">No chapters yet. Add one to begin writing.</div>'}
+        ${editable && !browserView ? '<div id="chapter-import-status" role="status" hidden></div>' : ""}
+        ${phaseSections || `<div class="empty-state">${readingView ? "No chapters are available yet." : "No chapters yet. Add one to begin writing."}</div>`}
       </div>
     `,
     browserView ? "browser" : editable ? "creator" : "browser",
@@ -3393,6 +3566,73 @@ async function renderArcPage(storyId, arcId) {
       });
     }
   }
+}
+
+async function importArcChapterFiles(input) {
+  const files = [...input.files].sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true }));
+  input.value = "";
+  if (!files.length) return;
+
+  const status = document.querySelector("#chapter-import-status");
+  const button = document.querySelector('[data-action="open-chapter-import"]');
+  const routeHash = window.location.hash;
+  const { arcId, storyId } = input.dataset;
+  status.hidden = false;
+  status.className = "notice";
+  status.textContent = "Validating chapter files…";
+  button.disabled = true;
+  try {
+    if (files.length > MAX_CHAPTER_FILES || files.reduce((bytes, file) => bytes + file.size, 0) > 7_500_000) {
+      throw new Error("Select up to 20 chapter files and a total of 7.5 MB at a time.");
+    }
+    const chapters = [];
+    const importIds = new Set();
+    for (const file of files) {
+      try {
+        if (!/\.json$/i.test(file.name) || file.size > MAX_CHAPTER_FILE_BYTES) {
+          throw new Error("Use a JSON file up to 750 KB.");
+        }
+        const chapter = parseChapterFile(await file.text(), (entries) => {
+          const payload = JSON.stringify({ format: "ulunavir-characters", version: 1, characters: entries });
+          return mergeImportedCharacters(payload, []).characters;
+        }, parseSoundtrackEntry);
+        if (importIds.has(chapter.importId)) throw new Error("Another selected file has the same importId.");
+        importIds.add(chapter.importId);
+        chapters.push(chapter);
+      } catch (error) {
+        throw new Error(`${file.name}: ${error.message}`);
+      }
+    }
+    const story = await state.adapter.getStory(storyId);
+    if (!story || !canEditStory(story)) throw new Error("You do not have permission to edit this story.");
+    if (window.location.hash !== routeHash) return;
+    status.textContent = "Importing chapters…";
+    const created = await state.adapter.createChapters(arcId, chapters, storyId);
+    if (window.location.hash !== routeHash) return;
+    const skipped = files.length - created.length;
+    state.saveStatus = `${created.length} ${created.length === 1 ? "chapter imported as a draft" : "chapters imported as drafts"}.${skipped ? ` ${skipped} already imported.` : ""}`;
+    await safeRender();
+  } catch (error) {
+    status.textContent = `Import failed. ${error.message}`;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function renderArchiveChapterRow(chapter, story, arc, index) {
+  return `
+    <a class="archive-chapter-row" href="#/stories/${story.id}/arcs/${arc.id}/chapters/${chapter.id}?view=browser">
+      <span class="folio-index" aria-label="Chapter ${index + 1}">${String(index + 1).padStart(2, "0")}</span>
+      <div class="archive-row-entry">
+        ${chapter.coverImageUrl ? renderCoverMedia(chapter) : ""}
+        <div>
+          <h3>${escapeHtml(chapter.title || "Untitled chapter")}</h3>
+          <span class="muted">${isChapterPublished(chapter) ? "Updated " + formatDate(chapter.updatedAt) : "Draft"}</span>
+        </div>
+      </div>
+      <span class="archive-chapter-action">Read chapter</span>
+    </a>
+  `;
 }
 
 function renderChapterCard(chapter, story, arc, owner, index, browserView = false, phase = null) {
@@ -3422,7 +3662,7 @@ function renderChapterCard(chapter, story, arc, owner, index, browserView = fals
           <button class="small-button chapter-icon-button danger-icon" title="Delete chapter" aria-label="Delete chapter" data-action="delete-chapter" data-story-id="${story.id}" data-arc-id="${arc.id}" data-chapter-id="${chapter.id}">🗑</button>
         </div>
       ` : ""}
-      <a class="primary-button chapter-open-button" href="${chapterUrl}"><span aria-hidden="true">&#128214;</span> Open Chapter</a>
+      <a class="ghost-button chapter-open-button" href="${chapterUrl}">Open chapter</a>
     </article>
   `;
 }
@@ -3440,6 +3680,124 @@ function renderChapterPager(storyId, arcId, previousChapter, nextChapter, browse
   `;
 }
 
+function renderChapterReader({ story, arc, chapter, editable, readableChapters, chapterIndex, soundtrackQueue }) {
+  const arcUrl = `#/stories/${story.id}/arcs/${arc.id}`;
+  const chapterUrl = `${arcUrl}/chapters/${chapter.id}`;
+  const title = escapeHtml(chapter.title || "Untitled chapter");
+  const assets = chapter.assets ?? [];
+  const renderMode = getChapterRenderMode(chapter);
+  const { words } = getChapterTextStats(chapter.body, renderMode);
+  const readingTime = Math.ceil(words / 220);
+  const activePhase = arc.phases?.find((phase) => phase.chapters?.some((entry) => entry.id === chapter.id));
+  const arcTitle = escapeHtml(arc.title || "Untitled arc");
+  const chapterList = readableChapters.map((entry, index) => `
+    <li>
+      <a href="${arcUrl}/chapters/${entry.id}?view=browser" ${entry.id === chapter.id ? 'aria-current="page"' : ""}>
+        <span aria-hidden="true">${String(index + 1).padStart(2, "0")}</span>
+        ${escapeHtml(entry.title || "Untitled chapter")}
+      </a>
+    </li>
+  `).join("");
+  const renderNeighbor = (entry, direction) => entry ? `
+    <a class="folio-neighbor folio-neighbor-${direction}" href="${arcUrl}/chapters/${entry.id}?view=browser">
+      <span class="folio-kicker">${direction === "previous" ? "Previous chapter" : "Next chapter"}</span>
+      <strong>${escapeHtml(entry.title || "Untitled chapter")}</strong>
+    </a>
+  ` : "";
+
+  return `
+    <div class="chapter-reader stack">
+      ${breadcrumbs([
+        ["#/browser", "Library"],
+        [`#/stories/${story.id}?view=browser`, story.title],
+        [`${arcUrl}?view=browser`, arc.title],
+      ])}
+      ${renderArchiveHero([chapter, arc, story], `
+        <div class="folio-kicker">Chapter ${Math.max(1, chapterIndex + 1)}${activePhase?.title && activePhase.title !== "Chapters" ? ` <span aria-hidden="true">·</span> ${escapeHtml(activePhase.title)}` : ""}</div>
+        <h1>${title}</h1>
+        <p>By ${escapeHtml(story.creatorName || "Unknown author")}${readingTime ? ` <span aria-hidden="true">·</span> ${readingTime} min read` : ""}${!isChapterPublished(chapter) ? ' <span aria-hidden="true">·</span> Draft' : ""}</p>
+        <div class="chapter-entry-actions">
+          <button class="primary-button cinematic-launch" type="button" data-action="open-cinematic-mode">
+            <span class="cinematic-icon" aria-hidden="true"></span> Cinematic Mode
+          </button>
+          ${editable ? `<a class="folio-edit-link" href="${chapterUrl}">Edit chapter</a>` : ""}
+        </div>
+      `, "chapter-masthead")}
+      <div class="reader-spread">
+        <aside class="reader-aside" aria-label="Reading tools">
+          <details class="reader-contents" data-reader-contents>
+            <summary>In this arc</summary>
+            <nav aria-label="${arcTitle} chapter list">
+              <a class="reader-arc-title" href="${arcUrl}?view=browser">${arcTitle}</a>
+              <ol>${chapterList}</ol>
+            </nav>
+          </details>
+          <div class="reader-progress">
+            <div><label for="reader-progress">Reading progress</label><span aria-hidden="true" data-reader-percent>0%</span></div>
+            <progress id="reader-progress" max="100" value="0"></progress>
+          </div>
+          ${soundtrackQueue.length ? `
+            <section class="reader-audio" aria-label="Chapter audio">
+              <h2>Chapter audio</h2>
+              ${renderChapterQuickTools(soundtrackQueue, chapter)}
+            </section>
+          ` : ""}
+        </aside>
+        <div class="reader-column">
+          <article class="chapter-folio" aria-label="${title}">
+            <div class="folio-ornament" aria-hidden="true">✧</div>
+            <div class="markdown-preview folio-prose" data-preview-mode="${renderMode}">
+              ${chapter.body?.trim()
+                ? renderChapterBody(chapter, "", { chapterReader: true, showMusicCues: true })
+                : '<p class="folio-empty">This chapter has no text yet.</p>'}
+            </div>
+            <div class="folio-ornament folio-ornament-close" aria-hidden="true">✧</div>
+          </article>
+          <nav class="folio-pager" aria-label="Chapter navigation">
+            ${renderNeighbor(readableChapters[chapterIndex - 1], "previous")}
+            <a class="folio-arc-link" href="${arcUrl}?view=browser">All chapters</a>
+            ${renderNeighbor(readableChapters[chapterIndex + 1], "next")}
+          </nav>
+          ${assets.length ? `<section class="panel stack reader-assets"><h2>Referenced images</h2><div class="asset-list">${assets.map((asset, index) => renderAssetItem(asset, index)).join("")}</div></section>` : ""}
+          ${renderChapterEngagementPanel(chapter, editable)}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function initializeReaderProgress() {
+  const folio = appRoot.querySelector(".chapter-folio");
+  const progress = appRoot.querySelector("#reader-progress");
+  const percent = appRoot.querySelector("[data-reader-percent]");
+  const contents = appRoot.querySelector("[data-reader-contents]");
+  const desktop = window.matchMedia("(min-width: 960px)");
+  const syncContents = () => { contents.open = desktop.matches; };
+  const updateProgress = () => {
+    const rect = folio.getBoundingClientRect();
+    const viewport = document.documentElement.clientHeight;
+    const travel = Math.max(1, rect.height - viewport * 0.65);
+    const value = Math.round(Math.max(0, Math.min(1, (viewport * 0.35 - rect.top) / travel)) * 100);
+    if (value !== progress.value) {
+      progress.value = value;
+      percent.textContent = `${value}%`;
+    }
+  };
+  const resizeObserver = new ResizeObserver(updateProgress);
+  syncContents();
+  updateProgress();
+  resizeObserver.observe(folio);
+  desktop.addEventListener("change", syncContents);
+  window.addEventListener("scroll", updateProgress, { passive: true });
+  window.addEventListener("resize", updateProgress);
+  disconnectReaderProgress = () => {
+    resizeObserver.disconnect();
+    desktop.removeEventListener("change", syncContents);
+    window.removeEventListener("scroll", updateProgress);
+    window.removeEventListener("resize", updateProgress);
+  };
+}
+
 async function renderChapterPage(storyId, arcId, chapterId) {
   const [story, arc, chapter] = await Promise.all([
     state.adapter.getStory(storyId),
@@ -3453,46 +3811,86 @@ async function renderChapterPage(storyId, arcId, chapterId) {
 
   const editable = canEditStory(story);
   const browserView = getRouteQuery().get("view") === "browser";
+  const editorMode = editable && !browserView;
   if (!canReadStory(story)) {
     return renderMissing("This story is private.");
   }
   if (!canReadChapter(chapter, editable, browserView)) {
     return renderMissing("This chapter is still a draft.");
   }
-  const assets = chapter.assets ?? [];
   state.editorCharacters = [...(chapter.characters ?? [])];
+  const soundtrackQueue = buildSoundtrackQueue(chapter.soundtracks ?? []);
+  const readableChapters = (arc.chapters ?? []).filter((entry) => canReadChapter(entry, editable));
+  const chapterIndex = readableChapters.findIndex((entry) => entry.id === chapterId);
+  const resumeCinematic = !editorMode && takeCinematicChapter();
+  if (editorMode) {
+    renderChapterEditor(story, arc, chapter, readableChapters, chapterIndex, soundtrackQueue);
+  } else {
+    layout(renderChapterReader({ story, arc, chapter, editable, readableChapters, chapterIndex, soundtrackQueue }), "browser", "", resumeCinematic);
+    initializeReaderProgress();
+  }
+
+  if (soundtrackQueue.length) {
+    activateSoundtrackQueue(chapter.id, soundtrackQueue, {
+      body: chapter.body,
+      audioSettings: chapter.audioSettings,
+      editorMode,
+    });
+  } else {
+    deactivateSoundtrackQueue();
+  }
+  if (resumeCinematic) enterChapterCinema(appRoot.querySelector('[data-action="open-cinematic-mode"]'));
+}
+
+function enterChapterCinema(trigger) {
+  openCinematicReader(trigger, (root, rootMargin) => {
+    clearSoundtrackCueObserver();
+    observeSoundtrackCues(root, rootMargin);
+  });
+}
+
+function renderChapterEditor(story, arc, chapter, readableChapters, chapterIndex, soundtrackQueue) {
+  const assets = chapter.assets ?? [];
   const renderMode = getChapterRenderMode(chapter);
   const htmlBackground = getChapterHtmlBackground(chapter);
-  const soundtrackQueue = buildSoundtrackQueue(chapter.soundtracks ?? []);
-  const readableChapters = (arc.chapters ?? []).filter((entry) => canReadChapter(entry, editable, browserView));
-  const chapterIndex = readableChapters.findIndex((entry) => entry.id === chapterId);
   const previousChapter = chapterIndex > 0 ? readableChapters[chapterIndex - 1] : null;
   const nextChapter = chapterIndex >= 0 && chapterIndex < readableChapters.length - 1 ? readableChapters[chapterIndex + 1] : null;
-  const chapterPagerTop = renderChapterPager(story.id, arc.id, previousChapter, nextChapter, browserView);
-  const chapterPagerBottom = renderChapterPager(story.id, arc.id, previousChapter, nextChapter, browserView);
-  const editorContent = editable && !browserView
-    ? `
-        <div class="editor-shell">
+  const chapterPager = renderChapterPager(story.id, arc.id, previousChapter, nextChapter);
+  const editorContent = `
+        <div class="editor-shell" data-chapter-id="${escapeHtml(chapter.id)}">
           <section class="editor-pane" tabindex="0" aria-label="Chapter editor controls">
             <div class="editor-controls">
+              <label class="editor-field-label" for="chapter-title-input">Chapter title</label>
+              <input id="chapter-title-input" value="${escapeHtml(chapter.title)}" />
               <div class="editor-import-bar">
+                <div class="editor-field-label">
+                  <label for="chapter-body-input">Chapter text</label>
+                  <span class="editor-mode-label">${renderMode === "html" ? "Word document" : "Markdown"}</span>
+                </div>
                 <div class="card-actions">
                   <button class="ghost-button" type="button" data-action="open-docx-import">Import .docx</button>
                   ${renderMode === "html" ? '<button class="ghost-button" type="button" data-action="switch-markdown-mode">Markdown Mode</button>' : ""}
                 </div>
-                <span class="muted">${renderMode === "html" ? "HTML mode: Word content is locked. Switch to Markdown Mode to clear it and write normally." : "Markdown mode: import a Word file to switch this chapter to locked HTML mode."}</span>
-                ${renderMode === "html" ? `
-                  <label class="html-background-control">
-                    <span>Background</span>
-                    <input id="chapter-html-background-input" type="color" value="${escapeHtml(htmlBackground || "#120f0d")}" data-action="set-html-background" />
-                    <button class="small-button" type="button" data-action="clear-html-background" title="Use site background">×</button>
-                  </label>
-                ` : ""}
                 <input id="chapter-render-mode-input" type="hidden" value="${renderMode}" />
                 <input id="docx-import-input" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden />
               </div>
-              <input id="chapter-title-input" value="${escapeHtml(chapter.title)}" ${editable ? "" : "disabled"} />
-              <div class="chapter-cover-control">
+              ${renderMode === "html" ? `
+                <p class="editor-format-note muted">The imported text is locked. Switching to Markdown Mode clears the imported content.</p>
+                <div class="html-background-control">
+                  <label for="chapter-html-background-input">Background</label>
+                  <input id="chapter-html-background-input" type="color" value="${escapeHtml(htmlBackground || "#120f0d")}" data-action="set-html-background" />
+                  <button class="small-button" type="button" data-action="clear-html-background" aria-label="Use site background" title="Use site background">×</button>
+                </div>
+              ` : ""}
+              <textarea id="chapter-body-input" class="markdown-area" ${renderMode === "html" ? "disabled" : ""}>${escapeHtml(chapter.body)}</textarea>
+              <details class="editor-disclosure" data-panel="publishing">
+                <summary>Cover &amp; publication <span>${isChapterPublished(chapter) ? "Published" : "Draft"}</span></summary>
+                <div class="editor-disclosure-content">
+                  <label class="toggle-row">
+                    <input id="chapter-published-input" type="checkbox" ${isChapterPublished(chapter) ? "checked" : ""} />
+                    <span>Published for readers</span>
+                  </label>
+                  <div class="chapter-cover-control">
                 <label for="chapter-cover-input">Chapter cover image</label>
                 <div class="inline-form">
                   <input id="chapter-cover-input" value="${escapeHtml(chapter.coverImageUrl ?? "")}" placeholder="Paste an Imgur, Pixhost, or direct image URL" />
@@ -3505,27 +3903,21 @@ async function renderChapterPage(storyId, arcId, chapterId) {
                   <option value="stretch" ${chapter.coverImageMode === "stretch" ? "selected" : ""}>Stretch — resize the image to the exact card shape</option>
                 </select>
                 <span class="muted">Paste a URL here, or use the cover button on one of the referenced images below.</span>
-              </div>
-              <div class="inline-form">
-                <label class="toggle-row">
-                  <input id="chapter-published-input" type="checkbox" ${isChapterPublished(chapter) ? "checked" : ""} />
-                  <span>Published for readers</span>
-                </label>
-                <span class="pill">${isChapterPublished(chapter) ? "Published" : "Draft"}</span>
-              </div>
-              <textarea id="chapter-body-input" class="markdown-area" ${editable && renderMode !== "html" ? "" : "disabled"}>${escapeHtml(chapter.body)}</textarea>
-              <section class="panel stack dm-notes-panel">
-                <div class="section-header">
-                  <div>
-                    <h3>Chapter / DM Notes</h3>
-                    <p class="muted">Private notes for authors and editors. Readers never see this.</p>
                   </div>
                 </div>
-                <textarea id="chapter-dm-notes-input" class="markdown-area notes-area" placeholder="Secret prep, reminders, NPC motives...">${escapeHtml(chapter.dmNotes ?? "")}</textarea>
-              </section>
-              ${chapterPagerBottom}
-              ${renderWordImagePanel(chapter)}
-              ${editable ? `
+              </details>
+              <details class="editor-disclosure" data-panel="notes">
+                <summary>Private notes</summary>
+                <div class="editor-disclosure-content">
+                  <label class="editor-field-label" for="chapter-dm-notes-input">Chapter / DM notes</label>
+                  <p class="editor-format-note muted">Visible to authors and editors.</p>
+                  <textarea id="chapter-dm-notes-input" class="markdown-area notes-area" placeholder="Secret prep, reminders, NPC motives…">${escapeHtml(chapter.dmNotes ?? "")}</textarea>
+                </div>
+              </details>
+              <details class="editor-disclosure" data-panel="media">
+                <summary>Images, characters &amp; audio</summary>
+                <div class="editor-disclosure-content">
+                  ${renderWordImagePanel(chapter)}
                 <div class="panel asset-helper">
                   <div class="section-header">
                     <h3>Image link helper</h3>
@@ -3543,70 +3935,52 @@ async function renderChapterPage(storyId, arcId, chapterId) {
                     ${assets.length ? assets.map((asset, index) => renderAssetItem(asset, index, { chapterId: chapter.id, editable: true })).join("") : '<div class="empty-state">No assets in this chapter yet.</div>'}
                   </div>
                 </div>
-              ` : ""}
-              ${editable && !browserView ? renderCharacterPanel(chapter) : ""}
-              ${renderVideoPanel(chapter)}
-              ${renderSoundtrackPanel(chapter)}
-              <div class="notice mono">${escapeHtml(state.saveStatus || "Tip: use `![alt](image-url)` to place pasted external images into the chapter body.")}</div>
+                  ${renderCharacterPanel(chapter)}
+                  ${renderVideoPanel(chapter)}
+                  ${renderSoundtrackPanel(chapter)}
+                </div>
+              </details>
+              ${chapterPager}
             </div>
           </section>
           <section class="preview-pane" tabindex="0" aria-label="Chapter preview">
-            <h3>Preview</h3>
-            ${renderChapterStats(chapter)}
-            <div class="markdown-preview" data-preview-mode="${renderMode}">${renderChapterBody(chapter, "*Start writing to preview your chapter here.*", { showMusicCues: true })}</div>
+            <div class="editor-preview-heading">
+              <h3>Live preview</h3>
+              ${renderChapterStats(chapter)}
+            </div>
+            <div class="editor-preview-paper">
+              <div class="markdown-preview folio-prose" data-preview-mode="${renderMode}">${renderChapterBody(chapter, "*Start writing to preview your chapter here.*", { chapterReader: true, showMusicCues: true })}</div>
+            </div>
           </section>
         </div>
-      `
-    : `
-        <section class="panel stack">
-          <div class="section-header">
-            <h3>Reading view</h3>
-            <span class="pill">${assets.length} asset(s)</span>
-          </div>
-          <div class="markdown-preview" data-preview-mode="${renderMode}">${renderChapterBody(chapter, "*This chapter is empty.*", { showMusicCues: browserView })}</div>
-        </section>
-        ${chapterPagerBottom}
-        ${assets.length ? `<section class="panel stack"><h3>Referenced images</h3><div class="asset-list">${assets.map((asset, index) => renderAssetItem(asset, index)).join("")}</div></section>` : ""}
-        ${renderChapterEngagementPanel(chapter, editable)}
       `;
 
   layout(
     `
       <div class="stack">
         ${breadcrumbs([
-          [browserView ? "#/browser" : editable ? "#/creator" : "#/browser", browserView ? "Browser" : editable ? "Creator" : "Browser"],
-          ["#/stories/" + story.id + (browserView ? "?view=browser" : ""), story.title],
-          ["#/stories/" + story.id + "/arcs/" + arc.id + (browserView ? "?view=browser" : ""), arc.title],
+          ["#/creator", "Creator"],
+          ["#/stories/" + story.id, story.title],
+          ["#/stories/" + story.id + "/arcs/" + arc.id, arc.title],
           ["", chapter.title || "Untitled chapter"],
         ])}
-        <div class="page-title">
+        <div class="page-title editor-titlebar">
           <div>
-            <h2>${escapeHtml(chapter.title || "Untitled chapter")}</h2>
-            <p class="muted">${editable && !browserView ? "Write in markdown, add image links, and save your draft." : "Read this chapter in a clean, read-only view."}</p>
+            <h1>${escapeHtml(chapter.title || "Untitled chapter")}</h1>
+            <p class="muted">Chapter editor</p>
           </div>
-          <div class="card-actions">
-            ${browserView && editable ? `<a class="ghost-button" href="#/stories/${story.id}/arcs/${arc.id}/chapters/${chapter.id}">Edit</a>` : ""}
-            ${editable && !browserView ? `<a class="ghost-button" href="#/stories/${story.id}/arcs/${arc.id}/chapters/${chapter.id}?view=browser">Full Preview</a>` : ""}
-            ${editable && !browserView ? `<button class="primary-button" data-action="save-chapter" data-chapter-id="${chapter.id}">Save</button>` : ""}
+          <div class="card-actions editor-page-actions">
+            <button class="ghost-button editor-preview-jump" data-action="jump-to-chapter-preview" type="button">Live preview</button>
+            <a class="ghost-button" href="#/stories/${story.id}/arcs/${arc.id}/chapters/${chapter.id}?view=browser">Saved preview</a>
+            <button class="primary-button" data-action="save-chapter" data-chapter-id="${chapter.id}">Save</button>
           </div>
         </div>
-        ${chapterPagerTop}
         ${editorContent}
       </div>
     `,
-    browserView ? "browser" : editable ? "creator" : "browser",
+    "creator",
     renderChapterQuickTools(soundtrackQueue, chapter),
   );
-
-  if (soundtrackQueue.length) {
-    activateSoundtrackQueue(chapter.id, soundtrackQueue, {
-      body: chapter.body,
-      audioSettings: chapter.audioSettings,
-      editorMode: editable && !browserView,
-    });
-  } else {
-    deactivateSoundtrackQueue();
-  }
 }
 
 function renderAssetItem(asset, index = 0, options = {}) {
@@ -3653,20 +4027,21 @@ function renderMissing(message) {
   layout(
     `
       <div class="stack">
-        <section class="panel">
-          <h2>Not found</h2>
+        <section class="panel missing-panel">
+          <h1>Page unavailable</h1>
           <p class="muted">${escapeHtml(message)}</p>
+          <a class="ghost-button" href="#/browser">Browse the library</a>
         </section>
       </div>
     `,
-    "home",
+    "",
   );
 }
 
 function breadcrumbs(items) {
-  return `<div class="breadcrumbs">${items
-    .map(([href, label]) => (href ? `<a href="${href}">${escapeHtml(label)}</a>` : `<span>${escapeHtml(label)}</span>`))
-    .join("<span>/</span>")}</div>`;
+  return `<nav class="breadcrumbs" aria-label="Breadcrumbs">${items
+    .map(([href, label]) => (href ? `<a href="${href}">${escapeHtml(label)}</a>` : `<span aria-current="page">${escapeHtml(label)}</span>`))
+    .join('<span aria-hidden="true">/</span>')}</nav>`;
 }
 
 async function render() {
@@ -4367,14 +4742,15 @@ document.addEventListener("click", async (event) => {
 
   const action = actionTarget.dataset.action;
 
-  if (action === "toggle-image-view") {
-    const frame = actionTarget.closest(".chapter-image-frame");
-    if (!frame) {
-      return;
-    }
+  if (action === "jump-to-chapter-preview") {
+    const preview = appRoot.querySelector(".preview-pane");
+    preview.focus({ preventScroll: true });
+    preview.scrollIntoView({ block: "start" });
+    return;
+  }
 
-    const nextMode = frame.dataset.imageView === "desired" ? "fill" : "desired";
-    setChapterImageView(frame, nextMode);
+  if (action === "open-cinematic-mode") {
+    enterChapterCinema(actionTarget);
     return;
   }
 
@@ -4417,12 +4793,6 @@ document.addEventListener("click", async (event) => {
     const q = document.querySelector("#story-search").value.trim();
     const tag = document.querySelector("#story-tag-filter").value;
     return navigate(`/creator${q || tag ? `?${new URLSearchParams({ q, tag }).toString()}` : ""}`);
-  }
-
-  if (action === "apply-browser-filters") {
-    const creator = document.querySelector("#browser-creator-filter").value;
-    const group = document.querySelector("#browser-group-mode").value;
-    return navigate(`/browser?${new URLSearchParams({ creator, group }).toString()}`);
   }
 
   if (action === "create-story") {
@@ -4840,7 +5210,7 @@ document.addEventListener("click", async (event) => {
     const trackType = normalizeAudioTrackType(document.querySelector("#soundtrack-track-type-input")?.value);
     const parsed = parseSoundtrackEntry({ id: makeClientId("soundtrack"), label, url, trackType, volumeMultiplier: 100 });
     if (!parsed) {
-      state.saveStatus = "Please enter a valid YouTube link.";
+      state.saveStatus = "Please enter a valid YouTube link or direct MP3 URL.";
       return render();
     }
     const soundtracks = [...(chapter.soundtracks ?? []), {
@@ -4957,6 +5327,11 @@ document.addEventListener("click", async (event) => {
   if (action === "create-chapter") {
     const chapter = await state.adapter.createChapter(actionTarget.dataset.arcId, "Untitled Chapter");
     return navigate(`/stories/${actionTarget.dataset.storyId}/arcs/${actionTarget.dataset.arcId}/chapters/${chapter.id}`);
+  }
+
+  if (action === "open-chapter-import") {
+    document.querySelector("#arc-chapter-import")?.click();
+    return;
   }
 
   if (action === "create-phase") {
@@ -5347,6 +5722,11 @@ document.addEventListener("change", async (event) => {
     return render();
   }
 
+  if (target instanceof HTMLInputElement && target.id === "arc-chapter-import") {
+    await importArcChapterFiles(target);
+    return;
+  }
+
   if (target instanceof HTMLInputElement && target.id === "docx-import-input") {
     const file = target.files?.[0];
     target.value = "";
@@ -5416,7 +5796,7 @@ document.addEventListener("input", (event) => {
 
   if (event.target.id === "chapter-title-input") {
     const title = event.target.value.trim() || "Untitled chapter";
-    const header = document.querySelector(".page-title h2");
+    const header = document.querySelector(".editor-titlebar h1");
     if (header) {
       header.textContent = title;
     }
