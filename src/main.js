@@ -749,26 +749,36 @@ function getSoundtrackLayer() {
   return layer;
 }
 
+const externalScriptLoads = new Map();
 function loadExternalScript(src, readyCheck) {
-  if (readyCheck()) {
-    return Promise.resolve();
-  }
+  if (readyCheck()) return Promise.resolve();
+  if (externalScriptLoads.has(src)) return externalScriptLoads.get(src);
 
-  return new Promise((resolve, reject) => {
-    const existing = [...document.querySelectorAll("script")].find((node) => node.src === src);
-    if (existing) {
-      existing.addEventListener("load", () => resolve(), { once: true });
-      existing.addEventListener("error", () => reject(new Error(`Failed to load ${src}`)), { once: true });
-      return;
+  const pending = new Promise((resolve, reject) => {
+    const existing = [...document.scripts].find((node) => node.src === src);
+    const script = existing || document.createElement("script");
+    let interval, deadline;
+    const done = (error) => {
+      clearInterval(interval);
+      clearTimeout(deadline);
+      script.removeEventListener("error", failed);
+      if (error) {
+        if (!existing) script.remove();
+        reject(error);
+      } else resolve();
+    };
+    const failed = () => done(new Error("The audio service could not load."));
+    interval = setInterval(() => { if (readyCheck()) done(); }, 50);
+    deadline = setTimeout(failed, 12000);
+    script.addEventListener("error", failed, { once: true });
+    if (!existing) {
+      script.src = src;
+      script.async = true;
+      document.head.append(script);
     }
-
-    const script = document.createElement("script");
-    script.src = src;
-    script.async = true;
-    script.addEventListener("load", () => resolve(), { once: true });
-    script.addEventListener("error", () => reject(new Error(`Failed to load ${src}`)), { once: true });
-    document.head.append(script);
-  });
+  }).finally(() => externalScriptLoads.delete(src));
+  externalScriptLoads.set(src, pending);
+  return pending;
 }
 
 function getAudioChannel(type) {
@@ -1184,7 +1194,7 @@ async function ensureStandbyPlayer(type) {
   const channel = getAudioChannel(type);
   if (channel.standbyPlayer) return channel.standbyPlayer;
 
-  await loadExternalScript("https://www.youtube.com/iframe_api", () => Boolean(window.YT?.Player));
+  await loadExternalScript("https://www.youtube.com/iframe_api", () => typeof window.YT?.Player === "function");
   getSoundtrackLayer();
   const primaryHost = `youtube-audio-${type}-host`;
   const secondaryHost = `youtube-audio-${type}-standby-host`;
@@ -1288,7 +1298,7 @@ function loadYouTubeTrack(type, track, startSeconds = track.startSeconds ?? 0) {
 
 async function ensureYouTubePlayer(type, track, token) {
   const channel = getAudioChannel(type);
-  await loadExternalScript("https://www.youtube.com/iframe_api", () => Boolean(window.YT?.Player));
+  await loadExternalScript("https://www.youtube.com/iframe_api", () => typeof window.YT?.Player === "function");
 
   if (token !== channel.syncToken) {
     return;
@@ -2412,9 +2422,10 @@ function layout(content, activeTab, quickToolsContent = "", keepCinematicFullscr
     : "";
 
   appRoot.innerHTML = `
-    <div class="app-shell ${quickToolsContent ? "has-quick-tools" : ""}" style="${readerStyle}">
-      <aside class="sidebar">
-        <div>
+    <div class="app-shell edition-shell page-${state.route.name === "missing" ? "unknown" : state.route.name} ${quickToolsContent ? "has-quick-tools" : ""}" style="${readerStyle}">
+      <a class="edition-skip" href="#edition-main" data-edition-jump="edition-main">Skip to content</a>
+      <header class="sidebar edition-header">
+        <div class="edition-nav">
           <a class="brand" href="#/" aria-label="Ulunavir Tales, home">
             <span class="brand-mark" aria-hidden="true">✧</span>
             <span class="brand-text">Ulunavir <span>Tales</span></span>
@@ -2435,12 +2446,21 @@ function layout(content, activeTab, quickToolsContent = "", keepCinematicFullscr
             ${state.currentUser ? "Log out" : "Log in"}
           </button>
         </div>
-      </aside>
-      <main class="content ${chapterEditor ? "is-chapter-editor" : ""}">${content}</main>
+      </header>
+      <main id="edition-main" tabindex="-1" class="content ${chapterEditor ? "is-chapter-editor" : ""}">${content}</main>
       ${renderQuickTools(quickToolsContent)}
     </div>
   `;
 
+  appRoot.querySelector(".edition-shell").addEventListener("click", (event) => {
+    const link = event.target.closest("[data-edition-jump]");
+    if (!link) return;
+    const target = document.getElementById(link.dataset.editionJump);
+    if (!target) return;
+    event.preventDefault();
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "start" });
+  });
   if (authNotice || loadNotice || statusNotice) {
     const contentRoot = appRoot.querySelector(".content");
     contentRoot.insertAdjacentHTML("afterbegin", `${statusNotice}${loadNotice}${authNotice}`);
@@ -2548,14 +2568,18 @@ async function renderSettings() {
 
   layout(
     `
-      <div class="stack">
-        <div class="page-title">
+      <div class="stack edition-settings">
+        <div class="page-title edition-editorial-title">
           <div>
-            <h1>Settings</h1>
+            <span class="edition-kicker">Your edition</span><h1>Settings</h1>
             <p class="muted">Manage how your author profile appears inside Ulunavir Tales.</p>
           </div>
         </div>
-        <section class="panel stack">
+        <div class="edition-settings-layout">
+        <nav class="edition-phase-index" aria-label="Settings sections"><h2>Preferences</h2><a href="#edition-profile" data-edition-jump="edition-profile">Author profile</a><a href="#edition-reader-settings" data-edition-jump="edition-reader-settings">Reading experience</a></nav>
+        <div class="edition-settings-panels stack">
+        <section class="panel stack" id="edition-profile" tabindex="-1">
+          <h2>Author profile</h2>
           <div class="notice">
             <strong>Account name</strong>
             <div class="muted">${escapeHtml(user.name ?? "Creator")}</div>
@@ -2568,7 +2592,7 @@ async function renderSettings() {
             Leave it empty to fall back to your account name.
           </div>
         </section>
-        <section class="panel stack">
+        <section class="panel stack" id="edition-reader-settings" tabindex="-1">
           <div class="section-header">
             <div>
               <h3>Reader Settings</h3>
@@ -2606,6 +2630,7 @@ async function renderSettings() {
             </p>
           </article>
         </section>
+        </div></div>
       </div>
     `,
     "home",
@@ -2616,18 +2641,28 @@ function navLink(path, label, active) {
   return `<a class="nav-link ${active ? "is-active" : ""}" href="#${path}" ${active ? 'aria-current="page"' : ""}><span>${label}</span></a>`;
 }
 
-function heroCard() {
+function heroCard(stories) {
+  const lead = stories[0];
+  const art = lead ? renderCoverMedia(lead) : '<div class="edition-cover-blank" aria-hidden="true">✧</div>';
   return `
-    <section class="archive-hero home-hero">
-      <div class="archive-hero-content">
-        <h1>Ulunavir <em>Tales</em></h1>
-        <p>Discover stories from other creators, or write a world of your own.</p>
+    <section class="edition-front" aria-labelledby="edition-title">
+      <div class="edition-front-copy">
+        <p class="edition-kicker">The reading room</p>
+        <h1 id="edition-title">Ulunavir <em>Tales</em></h1>
+        <p>Choose a world to get lost in, or make one of your own.</p>
         <div class="card-actions">
           <a class="primary-button" href="#/browser">Explore the library</a>
           <a class="ghost-button" href="#/creator">Creator workspace</a>
         </div>
       </div>
+      ${lead ? `<a class="edition-front-art" href="#/stories/${lead.id}?view=browser">
+        ${art}<div><span class="edition-kicker">From the library</span><strong>${escapeHtml(lead.title || "Untitled story")}</strong></div>
+      </a>` : `<div class="edition-front-art edition-front-empty">${art}</div>`}
     </section>
+    ${stories.length > 1 ? `<section class="edition-front-shelf stack">
+      <div class="section-header"><div><span class="edition-kicker">The collection</span><h2>More worlds to explore</h2></div><a class="ghost-button" href="#/browser">View library</a></div>
+      <div class="catalog-grid">${stories.slice(1,5).map(story => renderBrowserStoryCard(story,true)).join("")}</div>
+    </section>` : ""}
   `;
 }
 
@@ -2669,6 +2704,10 @@ function renderIncomingTransferPanel(transfers) {
 async function renderHome() {
   const user = getUser();
   let transfers = [];
+  const listPromise = state.adapter.listBrowserStories(user?.id).catch((error) => {
+    console.error("Home library failed to load:", error);
+    return [];
+  });
   if (user?.email) {
     try {
       transfers = await state.adapter.listIncomingStoryTransfers?.(user.email) ?? [];
@@ -2680,7 +2719,7 @@ async function renderHome() {
   layout(
     `
       <div class="stack">
-        ${heroCard()}
+        ${heroCard((await listPromise).filter((story) => story.visibility === "public").slice(0,5))}
         ${renderIncomingTransferPanel(transfers)}
       </div>
     `,
@@ -2741,9 +2780,10 @@ async function renderCreator() {
 
   layout(
     `
-      <div class="stack">
-        <div class="page-title">
+      <div class="stack edition-studio">
+        <div class="page-title edition-editorial-title">
           <div>
+            <span class="edition-kicker">Your workspace</span>
             <h1>Creator</h1>
             <p class="muted">Manage your stories and the collections you help edit.</p>
           </div>
@@ -2751,7 +2791,9 @@ async function renderCreator() {
         </div>
         ${renderIncomingTransferPanel(transfers)}
         ${loginNotice}
+        <div class="edition-studio-grid">
         <section class="creator-filters stack" aria-label="Filter your stories">
+          <h2>Find a manuscript</h2>
           <div class="search-row">
             <input id="story-search" type="search" aria-label="Search stories by title or tag" placeholder="Search by title or tag" value="${escapeHtml(search)}" />
             <select id="story-tag-filter" aria-label="Filter stories by tag">
@@ -2764,6 +2806,7 @@ async function renderCreator() {
             ${tags.map((entry) => `<a class="pill" href="#/creator?tag=${encodeURIComponent(entry)}">${escapeHtml(entry)}</a>`).join("")}
           </div>
         </section>
+        <div class="edition-studio-collections stack">
         <section class="creator-collection stack">
           <div class="section-header">
             <h2>Your stories</h2>
@@ -2785,6 +2828,7 @@ async function renderCreator() {
             ${editorStories.length ? editorStories.map((story) => renderStoryCard(story, { editorView: true })).join("") : '<div class="empty-state">No shared stories yet.</div>'}
           </div>
         </section>
+        </div></div>
       </div>
     `,
     "creator",
@@ -2855,11 +2899,14 @@ async function renderBrowser() {
       <div class="stack library-page">
         <header class="library-intro">
           <div>
+            <span class="edition-kicker">The public collection</span>
             <h1>Story library</h1>
             <p class="muted">Discover public stories by title, author, or tag.</p>
           </div>
         </header>
+        <div class="edition-library-grid">
         <form class="library-discovery" role="search" aria-label="Search the library">
+          <h2>Browse the shelves</h2>
           <label class="library-search">
             <span>Search stories</span>
             <input id="library-search" name="q" type="search" autocomplete="off" placeholder="Title, author, or tag" value="${escapeHtml(query.get("q") ?? "")}" />
@@ -2884,6 +2931,7 @@ async function renderBrowser() {
           <div class="library-shelves"></div>
           <button type="button" class="ghost-button library-more" hidden>Show more stories</button>
         </section>
+        </div>
       </div>
     `,
     "browser",
@@ -3033,7 +3081,7 @@ async function renderStoryPage(storyId) {
 
   layout(
     `
-      <div class="stack">
+      <div class="stack edition-story ${readingView ? "edition-public" : "edition-manage"}">
         ${breadcrumbs([
           [readingView ? "#/browser" : "#/creator", readingView ? "Library" : "Creator"],
           ["", story.title],
@@ -3121,7 +3169,7 @@ async function renderStoryPage(storyId) {
         ${readingView ? "</details>" : ""}
         ` : ""}
         <section class="collection-section stack">
-          <h2>Story arcs</h2>
+          <div class="section-header edition-section-heading"><div><span class="edition-kicker">Reading order</span><h2>Story arcs</h2></div><span class="entity-count">${story.arcs.length} ${story.arcs.length === 1 ? "arc" : "arcs"}</span></div>
           <div class="${readingView ? "archive-chapter-list" : "nested-list arc-card-grid"}">
             ${story.arcs.length ? story.arcs.map((arc, index) => readingView ? renderArchiveArcRow(arc, story, index, editable) : renderArcCard(arc, story, editable, index)).join("") : `<div class="empty-state">${readingView ? "No arcs are available yet." : "No arcs yet. Create the first arc to start structuring this story."}</div>`}
           </div>
@@ -3505,13 +3553,16 @@ async function renderArcPage(storyId, arcId) {
   const readingView = browserView || !editable;
   const readableChapters = (arc.chapters ?? []).filter((chapter) => canReadChapter(chapter, editable));
 
-  const phaseSections = (arc.phases ?? []).map((phase) => {
+  const phaseIndex = [];
+  const phaseSections = (arc.phases ?? []).map((phase, index) => {
     const visibleChapters = (phase.chapters ?? []).filter((chapter) => canReadChapter(chapter, editable, browserView));
     if (readingView && !visibleChapters.length) {
       return "";
     }
+    const anchor = "edition-phase-" + index;
+    if (readingView) phaseIndex.push({ anchor, title: phase.title || "Chapters", count: visibleChapters.length });
     return `
-      <section class="phase-block stack">
+      <section class="phase-block stack" id="${anchor}" tabindex="-1">
         ${renderPhaseHeader(phase, editable, browserView, arc.id)}
         <div class="${readingView ? "archive-chapter-list" : "nested-list chapter-card-grid"}">
           ${
@@ -3528,7 +3579,7 @@ async function renderArcPage(storyId, arcId) {
 
   layout(
     `
-      <div class="stack">
+      <div class="stack edition-arc ${readingView ? "edition-public" : "edition-manage"}">
         ${breadcrumbs([
           [readingView ? "#/browser" : "#/creator", readingView ? "Library" : "Creator"],
           ["#/stories/" + story.id + (readingView ? "?view=browser" : ""), story.title],
@@ -3571,7 +3622,10 @@ async function renderArcPage(storyId, arcId) {
             </div>
         </section>` : ""}
         ${editable && !browserView ? '<div id="chapter-import-status" role="status" hidden></div>' : ""}
-        ${phaseSections || `<div class="empty-state">${readingView ? "No chapters are available yet." : "No chapters yet. Add one to begin writing."}</div>`}
+        <div class="edition-arc-grid ${readingView && phaseIndex.length ? "has-phase-index" : ""}">
+          ${readingView && phaseIndex.length ? `<nav class="edition-phase-index" aria-label="Arc contents"><h2>In this arc</h2>${phaseIndex.map((entry) => `<a href="#${entry.anchor}" data-edition-jump="${entry.anchor}"><span>${escapeHtml(entry.title)}</span><span>${entry.count}</span></a>`).join("")}</nav>` : ""}
+          <div class="edition-phases stack">${phaseSections || `<div class="empty-state">${readingView ? "No chapters are available yet." : "No chapters yet. Add one to begin writing."}</div>`}</div>
+        </div>
       </div>
     `,
     browserView ? "browser" : editable ? "creator" : "browser",
@@ -3741,6 +3795,7 @@ function renderChapterReader({ story, arc, chapter, editable, readableChapters, 
           <button class="primary-button cinematic-launch" type="button" data-action="open-cinematic-mode">
             <span class="cinematic-icon" aria-hidden="true"></span> Cinematic Mode
           </button>
+            <a class="ghost-button edition-read-down" href="#edition-folio" data-edition-jump="edition-folio">Read chapter</a>
           ${editable ? `<a class="folio-edit-link" href="${chapterUrl}">Edit chapter</a>` : ""}
         </div>
       `, "chapter-masthead")}
@@ -3765,7 +3820,7 @@ function renderChapterReader({ story, arc, chapter, editable, readableChapters, 
           ` : ""}
         </aside>
         <div class="reader-column">
-          <article class="chapter-folio" aria-label="${title}">
+          <article class="chapter-folio" id="edition-folio" tabindex="-1" aria-label="${title}">
             <div class="folio-ornament" aria-hidden="true">✧</div>
             <div class="markdown-preview folio-prose" data-preview-mode="${renderMode}">
               ${chapter.body?.trim()
@@ -4433,6 +4488,10 @@ function getPixhostFullImageFromThumbnailUrl(parsed) {
 function getDisplayImageUrl(value) {
   try {
     const parsed = new URL(String(value ?? ""), window.location.href);
+    if (/^https?:$/.test(parsed.protocol) && isImgurHost(parsed.hostname) && /^\/[^/]+$/.test(parsed.pathname) && hasImageExtension(parsed)) {
+      parsed.hostname = "i.imgur.com";
+      parsed.protocol = "https:";
+    }
     return getPixhostFullImageFromThumbnailUrl(parsed) || parsed.toString();
   } catch {
     return String(value ?? "");

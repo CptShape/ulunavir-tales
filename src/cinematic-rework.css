@@ -1,0 +1,248 @@
+/* Cinema is intentionally independent of the site chrome. */
+.cinematic-screen {
+  --scene-background: #110d0d;
+  --scene-text: #f1e8dc;
+  --scene-secondary: #d1c3b5;
+  --scene-accent: #edc798;
+}
+.cinematic-screen .cinematic-bar {
+  background: #130f10;
+  border-bottom: 1px solid #d6ab7d36;
+  z-index: 5;
+}
+.cinematic-screen .cinematic-identity { color: #e8d8c8; }
+.cinematic-focus-toggle {
+  align-self: center;
+  border: 1px solid #cfad864f;
+  border-radius: 2px;
+  background: transparent;
+  padding: 0.36rem 0.55rem;
+  color: #e5d6c5;
+  font: 600 0.76rem/1.3 var(--interface-font);
+}
+.cinematic-focus-toggle:hover, .cinematic-focus-toggle[aria-pressed="true"] {
+  background: #e8c39921;
+  color: var(--scene-accent);
+}
+.cinematic-focus-toggle:focus-visible, .cinematic-featured-image:focus-visible {
+  outline: 2px solid var(--scene-accent);
+  outline-offset: -3px;
+}
+.cinematic-screen .cinematic-scenes { color: #eddbcb; }
+.cinematic-screen .cinematic-scenes summary {
+  margin: 0;
+  min-height: 2rem;
+  letter-spacing: 0.04em;
+}
+.cinematic-screen .cinematic-scenes summary::after { transform: rotate(225deg); margin: -0.17rem 0 0; }
+.cinematic-screen .cinematic-scenes ol {
+  top: calc(100% + 0.55rem);
+  bottom: auto;
+  max-height: min(60vh, 25rem);
+  background: #181312;
+  box-shadow: 0 14px 40px #000a;
+}
+.cinematic-screen .cinematic-overture {
+  min-height: 92cqh;
+  padding-inline: clamp(1.4rem, 7vw, 8rem);
+}
+.cinematic-screen .cinematic-opening-copy {
+  width: min(100%, 65rem);
+}
+.cinematic-screen .cinematic-opening-copy h1 {
+  max-width: 15ch;
+  font-size: clamp(3.5rem, 9.6vw, 9.5rem);
+  letter-spacing: -0.048em;
+  line-height: 0.9;
+  text-wrap: balance;
+}
+.cinematic-screen .cinematic-grid {
+  position: relative;
+  isolation: isolate;
+  overflow-x: clip;
+}
+.cinematic-atmosphere {
+  position: sticky;
+  grid-area: 1 / 1 / 2 / -1;
+  align-self: start;
+  top: 0;
+  height: 100cqh;
+  background: radial-gradient(ellipse at 15% 52%, #462a1d8c, transparent 72%), #110e0e;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+.cinematic-atmosphere::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, #120a07 0%, #110e106b 38%, #110e10ad 68%, #110e10ef 100%);
+}
+.cinematic-atmosphere img {
+  position: absolute;
+  inset: -10%;
+  width: 120%;
+  height: 120%;
+  object-fit: cover;
+  object-position: 41% 54%;
+  filter: blur(46px) saturate(0.84);
+  opacity: 0.38;
+}
+.cinematic-grid:has(.cinematic-art[hidden]) .cinematic-atmosphere { display: none; }
+.cinematic-screen .cinematic-art {
+  grid-area: 1 / 1;
+  z-index: 1;
+  background: transparent;
+  box-shadow: none;
+  pointer-events: none;
+}
+.cinematic-screen .cinematic-photo { pointer-events: auto; }
+.cinematic-screen .cinematic-photo img {
+  padding: 7cqh 0;
+  mask-image: linear-gradient(90deg, #000 81%, #000c 92%, transparent);
+}
+.cinematic-screen .cinematic-photo::after {
+  height: 22%;
+  background: linear-gradient(0deg, #161010a8, transparent);
+}
+.cinematic-screen .cinematic-art figcaption { font-size: 0.78rem; }
+.cinematic-screen .cinematic-art-obscured :is(figcaption, .cinematic-expand) {
+  visibility: hidden;
+}
+.cinematic-screen .cinematic-column {
+  position: relative;
+  grid-area: 1 / 2;
+  z-index: 2;
+}
+.cinematic-grid:has(.cinematic-art[hidden]) .cinematic-column { grid-area: 1 / 1; }
+.cinematic-text .folio-prose[data-preview-mode="markdown"] .dialog-block {
+  --cinematic-speaker: color-mix(in srgb, #f1dacc 48%, color-mix(in srgb, var(--dialog-main) 35%, var(--dialog-secondary)));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.19rem 0.85rem;
+  padding: 0.62rem 0.8rem;
+  align-items: center;
+  border-inline-start: 2px solid color-mix(in srgb, var(--cinematic-speaker) 60%, transparent);
+  border-radius: 0 6px 6px 0;
+  background: linear-gradient(110deg, color-mix(in srgb, var(--cinematic-speaker) 13%, transparent), #16101923 75%);
+}
+.cinematic-text .folio-prose[data-preview-mode="markdown"] .dialog-block:has(.dialog-portrait) {
+  grid-template-columns: clamp(2.7rem, 4.6vw, 3.75rem) minmax(0, 1fr);
+  grid-template-rows: auto auto;
+}
+.cinematic-text .folio-prose[data-preview-mode="markdown"] .dialog-block:has(.dialog-portrait) :is(.dialog-speaker, .dialog-message) { grid-column: 2; }
+.cinematic-text .folio-prose[data-preview-mode="markdown"] .dialog-block .dialog-content { display: contents; }
+.cinematic-text .folio-prose[data-preview-mode="markdown"] .dialog-speaker {
+  align-self: end;
+  color: var(--cinematic-speaker);
+  font-size: 0.7em;
+  letter-spacing: 0.125em;
+  margin: 0;
+}
+.cinematic-text .folio-prose[data-preview-mode="markdown"] .dialog-message { color: var(--scene-text); }
+.cinematic-text .folio-prose[data-preview-mode="markdown"] .dialog-portrait {
+  display: block;
+  grid-area: 1 / 1 / 3;
+  align-self: center;
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  border-radius: 50%;
+  border-color: color-mix(in srgb, var(--cinematic-speaker) 63%, transparent);
+}
+.cinematic-screen .cinematic-inactive-text:not(:focus-within) {
+  opacity: 0.78;
+  filter: blur(1.2px);
+}
+.cinematic-screen .cinematic-future-text:not(:focus-within) {
+  opacity: 0.55;
+  filter: blur(2.7px);
+}
+.cinematic-screen.cinematic-text-clear .cinematic-inactive-text:not(:focus-within) {
+  opacity: 1;
+  filter: none;
+}
+.cinematic-text .folio-prose .cinematic-featured-marker {
+  position: relative;
+  width: 100%;
+  height: clamp(17rem, 61cqh, 44rem);
+  margin: clamp(2rem, 6cqh, 5rem) 0;
+}
+.cinematic-featured-image {
+  position: absolute;
+  z-index: 3;
+  inset: 0 auto 0 var(--cinematic-cut-left, 0px);
+  width: var(--cinematic-cut-width, 100%);
+  max-width: none;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: radial-gradient(ellipse at 47% 44%, #482f31 0%, #181116 70%);
+  box-shadow: 0 18px 46px #06050799;
+  cursor: zoom-in;
+  overflow: hidden;
+}
+.cinematic-featured-image::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(0deg, #100b0cf2, transparent 28%, transparent 82%, #100b0c87);
+  pointer-events: none;
+}
+.cinematic-text .folio-prose .cinematic-featured-image > .cinematic-featured-artwork {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  object-fit: contain;
+  object-position: center;
+  border-radius: 0;
+  border: 0;
+  box-shadow: none;
+}
+.cinematic-featured-image .cinematic-featured-artwork:not([src]), .cinematic-featured-image.has-no-art .cinematic-featured-artwork { visibility: hidden; }
+.cinematic-featured-image.has-no-art .cinematic-featured-label {
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+}
+.cinematic-featured-label {
+  position: absolute;
+  left: clamp(1.25rem, 7vw, 7rem);
+  bottom: clamp(1rem, 5cqh, 3.6rem);
+  z-index: 1;
+  color: #ffebd2;
+  font: 650 0.76rem/1.35 var(--interface-font);
+  letter-spacing: 0.17em;
+  text-transform: uppercase;
+}
+@media (max-width: 760px) {
+  .cinematic-screen .cinematic-opening-copy h1 { font-size: clamp(3.2rem, 12.5vw, 6.2rem); }
+  .cinematic-screen .cinematic-bar { padding-inline: 0.58rem; gap: 0.37rem; }
+  .cinematic-screen .cinematic-actions { gap: 0.45rem; }
+  .cinematic-screen .cinematic-art {
+    height: clamp(7rem, 23cqh, 14rem);
+    background: linear-gradient(180deg, #191212 82%, #191212cb 96%, transparent);
+  }
+  .cinematic-screen .cinematic-photo img { padding: 0; mask-image: linear-gradient(#000 86%, transparent); }
+  .cinematic-screen .cinematic-column { grid-area: 2 / 1; z-index: auto; }
+  .cinematic-grid:has(.cinematic-art[hidden]) .cinematic-column { grid-area: 1 / 1; }
+  .cinematic-atmosphere { grid-row: 1 / span 2; }
+  .cinematic-atmosphere::after { background: linear-gradient(175deg, #110e1060, #110e10ce 66%); }
+  .cinematic-text .folio-prose .cinematic-featured-marker { height: clamp(12.5rem, 40cqh, 23rem); }
+  .cinematic-screen .cinematic-scenes ol { max-height: min(63vh, 23rem); right: -3rem; }
+}
+@media (max-width: 390px) {
+  .cinematic-screen .cinematic-identity { max-width: 5rem; }
+  .cinematic-focus-toggle { font-size: 0.68rem; padding-inline: 0.31rem; }
+  .cinematic-screen .cinematic-scenes summary { font-size: 0.65rem; }
+}
+@media (prefers-contrast: more) {
+  .cinematic-screen .cinematic-inactive-text:not(:focus-within) { opacity: 1; filter: none; }
+  .cinematic-screen .cinematic-atmosphere img { opacity: 0.14; }
+}
+/* Markdown block spacing is set by the folio; inline line breaks remain intact. */
+.cinematic-text .folio-prose[data-preview-mode="markdown"] > br { display:none; }

@@ -195,10 +195,13 @@ function indexCinematicText(prose, frames) {
   [...prose.childNodes].forEach(visit);
   return {
     focus(activeScene) {
-      for (const block of blocks) block.node.classList.toggle("cinematic-inactive-text", block.scene !== activeScene);
+      for (const block of blocks) {
+        block.node.classList.toggle("cinematic-inactive-text", block.scene !== activeScene);
+        block.node.classList.toggle("cinematic-future-text", block.scene > activeScene);
+      }
     },
     restore() {
-      for (const { node } of blocks) node.classList.remove("cinematic-inactive-text");
+      for (const { node } of blocks) node.classList.remove("cinematic-inactive-text", "cinematic-future-text");
       for (const wrapper of wrappers) wrapper.replaceWith(...wrapper.childNodes);
     },
   };
@@ -228,6 +231,11 @@ export function openCinematicReader(trigger, onMove) {
       <header class="cinematic-bar">
         <strong class="cinematic-identity"></strong>
         <div class="cinematic-actions">
+          <button type="button" class="cinematic-focus-toggle" aria-pressed="false" title="Keep all scene text in focus">Clear text</button>
+          <details class="cinematic-scenes" hidden>
+            <summary>Scenes</summary>
+            <ol aria-label="Jump to a scene"></ol>
+          </details>
           <div class="cinematic-audio-slot"></div>
           <button type="button" class="cinematic-exit" aria-label="Exit cinematic mode" autofocus>
             <span class="cinematic-exit-icon" aria-hidden="true">×</span> Exit<span class="cinematic-exit-long"> cinematic mode</span>
@@ -243,6 +251,7 @@ export function openCinematicReader(trigger, onMove) {
           </div>
         </header>
         <div class="cinematic-grid">
+          <div class="cinematic-atmosphere" aria-hidden="true"></div>
           <figure class="cinematic-art">
             <button class="cinematic-photo" type="button" aria-label="View artwork fullscreen" title="View artwork fullscreen">
               <img alt="" />
@@ -250,10 +259,6 @@ export function openCinematicReader(trigger, onMove) {
             </button>
             <figcaption>
               <span class="cinematic-caption"></span>
-              <details class="cinematic-scenes" hidden>
-                <summary></summary>
-                <ol></ol>
-              </details>
             </figcaption>
           </figure>
           <article class="cinematic-column" tabindex="-1" aria-label="Chapter text">
@@ -276,12 +281,14 @@ export function openCinematicReader(trigger, onMove) {
   const viewArtwork = art.querySelector("button");
   const artImage = viewArtwork.querySelector("img");
   const artLabel = art.querySelector(".cinematic-caption");
-  const scenes = art.querySelector(".cinematic-scenes");
+  const atmosphere = dialog.querySelector(".cinematic-atmosphere");
+  const scenes = dialog.querySelector(".cinematic-scenes");
+  const focusToggle = dialog.querySelector(".cinematic-focus-toggle");
   const sceneSummary = scenes.querySelector("summary");
   const sceneList = scenes.querySelector("ol");
   const sceneStatus = column.querySelector(".cinematic-scene-status");
   const progress = dialog.querySelector("progress");
-  const exit = dialog.querySelector(".cinematic-actions > button");
+  const exit = dialog.querySelector(".cinematic-exit");
   const breadcrumbLinks = reader.querySelectorAll(".breadcrumbs a");
   const storyTitle = breadcrumbLinks[1]?.textContent || "Ulunavir Tales";
   const identity = dialog.querySelector(".cinematic-identity");
@@ -322,9 +329,62 @@ export function openCinematicReader(trigger, onMove) {
   for (const frame of frames) frame.classList.add("cinematic-image-marker");
   pauseChapterAnimations(true);
   const sceneText = frames.length ? indexCinematicText(prose, frames) : null;
+  if (!frames.length) focusToggle.hidden = true;
+  let clearText = false;
+  try { clearText = localStorage.getItem("ulunavir-cinema-clear-text") === "true"; } catch {}
+  const setTextFocus = () => {
+    screen.classList.toggle("cinematic-text-clear", clearText);
+    focusToggle.setAttribute("aria-pressed", String(clearText));
+  };
+  setTextFocus();
+  focusToggle.addEventListener("click", () => {
+    clearText = !clearText;
+    setTextFocus();
+    try { localStorage.setItem("ulunavir-cinema-clear-text", String(clearText)); } catch {}
+  });
   if (!cover && !images.length) art.hidden = true;
 
+  // A single visual beat preserves the rhythm of an otherwise continuous reader.
+  // Keep the existing figure marker as the boundary, including for sound cue timing.
+  const eligibleCuts = frames.filter((frame) => frame.parentElement === prose);
+  const preferredCut = eligibleCuts[Math.min(4, Math.floor(eligibleCuts.length / 2))];
+  const cutFrame = eligibleCuts.length >= 3
+    ? [preferredCut, ...eligibleCuts.slice(1)].find((frame) => !isAnimatedAssetUrl(chapterImageSource(frame.querySelector("img"))))
+    : null;
+  let cutButton;
+  let cutOffset;
+  let cutWidth;
+  if (cutFrame) {
+    const image = cutFrame.querySelector("img");
+    cutFrame.classList.add("cinematic-featured-marker");
+    cutButton = document.createElement("button");
+    cutButton.type = "button";
+    cutButton.className = "cinematic-featured-image";
+    cutButton.setAttribute("aria-label", image.alt ? `View scene artwork: ${image.alt}` : "View featured artwork");
+    const cutArtwork = document.createElement("img");
+    cutArtwork.className = "cinematic-featured-artwork";
+    cutArtwork.alt = "";
+    cutArtwork.decoding = "async";
+    cutArtwork.loading = "lazy";
+    const label = document.createElement("span");
+    label.className = "cinematic-featured-label";
+    label.textContent = `Scene ${frames.indexOf(cutFrame) + 1}`;
+    const expand = document.createElement("span");
+    expand.className = "cinematic-expand";
+    expand.setAttribute("aria-hidden", "true");
+    expand.textContent = "⛶";
+    cutButton.append(cutArtwork, label, expand);
+    cutFrame.append(cutButton);
+    cutButton.addEventListener("click", () => openChapterImage(image, cutButton));
+    cutArtwork.addEventListener("error", () => {
+      label.textContent = "View original artwork";
+      cutButton.classList.add("has-no-art");
+    });
+    cutArtwork.src = chapterImageSource(image);
+  }
+
   let currentImage;
+  let ambientImage;
   const fullscreenRoot = document.documentElement;
   let native = document.fullscreenElement === fullscreenRoot;
   let frameRequest = 0;
@@ -358,7 +418,25 @@ export function openCinematicReader(trigger, onMove) {
       cueMargin = margin;
       onMove(scroll, margin);
     }
-    const spreadTop = spread.getBoundingClientRect().top;
+    const spreadBounds = spread.getBoundingClientRect();
+    if (cutFrame) {
+      const cutBounds = cutFrame.getBoundingClientRect();
+      const artBounds = art.getBoundingClientRect();
+      const artMiddle = (artBounds.top + artBounds.bottom) / 2;
+      const cutOverArt = cutBounds.top <= artMiddle && cutBounds.bottom >= artMiddle;
+      const offset = spreadBounds.left - cutBounds.left;
+      if (cutOffset !== offset) {
+        cutOffset = offset;
+        cutButton.style.setProperty("--cinematic-cut-left", `${cutOffset}px`);
+      }
+      if (cutWidth !== spreadBounds.width) {
+        cutWidth = spreadBounds.width;
+        cutButton.style.setProperty("--cinematic-cut-width", `${cutWidth}px`);
+      }
+      viewArtwork.toggleAttribute("inert", cutOverArt);
+      art.classList.toggle("cinematic-art-obscured", cutOverArt);
+    }
+    const spreadTop = spreadBounds.top;
     const isReading = spreadTop <= start + scroll.clientHeight * 0.24;
     const visibleTitle = isReading ? heading.textContent : storyTitle;
     if (identity.textContent !== visibleTitle) identity.textContent = visibleTitle;
@@ -377,8 +455,23 @@ export function openCinematicReader(trigger, onMove) {
       const source = chapterImageSource(activeImage);
       const decoded = new Image();
       decoded.src = source;
-      decoded.decode().catch(() => {}).then(() => {
+      decoded.decode().then(() => {
         if (!dialog.isConnected || currentImage !== activeImage) return;
+        const previousAtmosphere = ambientImage;
+        ambientImage = null;
+        // Static images can lend colour even when the remote host forbids pixel access.
+        // Never run an extra copy of an animated illustration behind the reader.
+        if (!isAnimatedAssetUrl(source)) {
+          ambientImage = decoded.cloneNode();
+          ambientImage.alt = "";
+          ambientImage.draggable = false;
+          atmosphere.append(ambientImage);
+          if (!reducedMotion.matches) ambientImage.animate([{ opacity: 0 }, { opacity: 0.38 }], { duration: 640, easing: "ease-out" });
+        }
+        if (previousAtmosphere) {
+          if (reducedMotion.matches) previousAtmosphere.remove();
+          else previousAtmosphere.animate([{ opacity: 0.38 }, { opacity: 0 }], { duration: 640, easing: "ease-out", fill: "forwards" }).onfinish = () => previousAtmosphere.remove();
+        }
         const outgoing = art.querySelector(".cinematic-dissolve");
         outgoing?.remove();
         if (artImage.naturalWidth && !reducedMotion.matches && !isAnimatedAssetUrl(artImage.src) && !isAnimatedAssetUrl(source)) {
@@ -396,6 +489,18 @@ export function openCinematicReader(trigger, onMove) {
         artImage.alt = activeImage.alt || "";
         const isCover = activeImage === cover;
         artLabel.textContent = isCover ? "Cover artwork" : activeImage.alt || "Chapter artwork";
+      }).catch(() => {
+        if (!dialog.isConnected || currentImage !== activeImage) return;
+        ambientImage?.remove();
+        ambientImage = undefined;
+        artImage.removeAttribute("src");
+        viewArtwork.disabled = true;
+        artLabel.textContent = "Artwork unavailable";
+        if (images.length < 2) {
+          art.hidden = true;
+          sceneStatus.hidden = false;
+          sceneStatus.textContent = "The illustration for this scene could not be loaded.";
+        }
       });
     }
     const scene = activeImage === cover ? -1 : Math.max(index, 0);
@@ -405,7 +510,7 @@ export function openCinematicReader(trigger, onMove) {
     }
     if (images.length > 1 && currentArtworkScene !== scene) {
       currentArtworkScene = scene;
-      sceneSummary.textContent = scene < 0 ? "Scenes" : `Scene ${scene + 1} of ${images.length}`;
+      sceneSummary.textContent = scene < 0 ? "Scenes" : `Scene ${scene + 1}/${images.length}`;
       sceneButtons.forEach((button, ordinal) => {
         if (ordinal === scene) button.setAttribute("aria-current", "true");
         else button.removeAttribute("aria-current");
@@ -446,7 +551,7 @@ export function openCinematicReader(trigger, onMove) {
     button.append(title);
     button.addEventListener("click", () => {
       scenes.open = false;
-      scrollTo(frames[index], isMobile.matches ? art.offsetHeight + 16 : 28);
+      scrollTo(frames[index], frames[index] === cutFrame ? 0 : isMobile.matches ? art.offsetHeight + 16 : 28);
       selectedScene = { index, scrollTop: scroll.scrollTop };
       sceneSummary.focus({ preventScroll: true });
       scheduleRefresh();
@@ -471,6 +576,8 @@ export function openCinematicReader(trigger, onMove) {
     placement.replaceWith(prose);
     sceneText?.restore();
     if (audio) audioPlacement.replaceWith(audio);
+    cutButton?.remove();
+    cutFrame?.classList.remove("cinematic-featured-marker");
     for (const frame of frames) frame.classList.remove("cinematic-image-marker");
     dialog.close();
     dialog.remove();
