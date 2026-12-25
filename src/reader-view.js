@@ -222,10 +222,16 @@ export function openCinematicReader(trigger, onMove) {
     .map((property) => [property, readerStyles.getPropertyValue(property)]);
   const placement = document.createComment("chapter prose");
   const originalScroll = window.scrollY;
-  const anchorLine = window.innerHeight * 0.36;
-  const wasReading = anchorLine >= prose.getBoundingClientRect().top;
-  const readingBlocks = [...prose.querySelectorAll("p, h2, h3, h4, .dialog-block, .chapter-image-frame")];
-  const activeBlock = readingBlocks.find((block) => block.getBoundingClientRect().bottom > anchorLine);
+  const fromSidebar = Boolean(trigger.closest(".reader-aside"));
+  const anchorLine = window.innerHeight * (fromSidebar ? 0.5 : 0.36);
+  const wasReading = fromSidebar || anchorLine >= prose.getBoundingClientRect().top;
+  const readingBlocks = [...prose.querySelectorAll("p, h2, h3, h4, li, .dialog-block, .chapter-image-frame")];
+  const activeBlock = readingBlocks.find((block) => block.getBoundingClientRect().bottom > anchorLine)
+    ?? (fromSidebar ? readingBlocks.at(-1) ?? prose : null);
+  const bounds = activeBlock?.getBoundingClientRect();
+  const blockFraction = fromSidebar && bounds?.height
+    ? Math.max(0, Math.min(1, (anchorLine - bounds.top) / bounds.height))
+    : 0;
   const dialog = openDialog("reader-overlay cinematic-reader", "Cinematic Mode", `
     <div class="cinematic-screen">
       <header class="cinematic-bar">
@@ -619,7 +625,12 @@ export function openCinematicReader(trigger, onMove) {
   document.addEventListener("fullscreenchange", onFullscreenChange);
   window.addEventListener("resize", scheduleRefresh);
   if (wasReading && activeBlock) {
-    scrollTo(activeBlock, isMobile.matches ? art.offsetHeight + 18 : 30);
+    const inset = isMobile.matches ? art.offsetHeight + 18 : 30;
+    // Keep the same part of a long paragraph visible after the column reflows.
+    const offset = fromSidebar
+      ? Math.max(inset, scroll.clientHeight / 2) - blockFraction * activeBlock.getBoundingClientRect().height
+      : inset;
+    scrollTo(activeBlock, offset);
   }
   scroll.focus({ preventScroll: true });
   startingScroll = scroll.scrollTop;

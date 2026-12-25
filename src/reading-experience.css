@@ -152,6 +152,13 @@
 .chapter-entry-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin-top: 1.2rem; }
 .chapter-entry-actions .folio-edit-link { margin: 0; }
 .cinematic-launch { display: inline-flex; gap: 0.65rem; align-items: center; }
+.reader-progress .cinematic-launch {
+  width: 100%;
+  justify-content: center;
+  margin-top: 0.8rem;
+  font-size: 0.9rem;
+}
+.reader-progress .cinematic-icon { color: inherit; }
 .cinematic-icon {
   display: inline-block;
   width: 1.05rem;

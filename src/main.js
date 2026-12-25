@@ -3765,6 +3765,11 @@ function renderChapterReader({ story, arc, chapter, editable, readableChapters, 
   const readingTime = Math.ceil(words / 220);
   const activePhase = arc.phases?.find((phase) => phase.chapters?.some((entry) => entry.id === chapter.id));
   const arcTitle = escapeHtml(arc.title || "Untitled arc");
+  const cinematicButton = `
+    <button class="primary-button cinematic-launch" type="button" data-action="open-cinematic-mode">
+      <span class="cinematic-icon" aria-hidden="true"></span> Cinematic Mode
+    </button>
+  `;
   const chapterList = readableChapters.map((entry, index) => `
     <li>
       <a href="${arcUrl}/chapters/${entry.id}?view=browser" ${entry.id === chapter.id ? 'aria-current="page"' : ""}>
@@ -3792,9 +3797,7 @@ function renderChapterReader({ story, arc, chapter, editable, readableChapters, 
         <h1>${title}</h1>
         <p>By ${escapeHtml(story.creatorName || "Unknown author")}${readingTime ? ` <span aria-hidden="true">·</span> ${readingTime} min read` : ""}${!isChapterPublished(chapter) ? ' <span aria-hidden="true">·</span> Draft' : ""}</p>
         <div class="chapter-entry-actions">
-          <button class="primary-button cinematic-launch" type="button" data-action="open-cinematic-mode">
-            <span class="cinematic-icon" aria-hidden="true"></span> Cinematic Mode
-          </button>
+          ${cinematicButton}
             <a class="ghost-button edition-read-down" href="#edition-folio" data-edition-jump="edition-folio">Read chapter</a>
           ${editable ? `<a class="folio-edit-link" href="${chapterUrl}">Edit chapter</a>` : ""}
         </div>
@@ -3811,6 +3814,7 @@ function renderChapterReader({ story, arc, chapter, editable, readableChapters, 
           <div class="reader-progress">
             <div><label for="reader-progress">Reading progress</label><span aria-hidden="true" data-reader-percent>0%</span></div>
             <progress id="reader-progress" max="100" value="0"></progress>
+            ${cinematicButton}
           </div>
           ${soundtrackQueue.length ? `
             <section class="reader-audio" aria-label="Chapter audio">
