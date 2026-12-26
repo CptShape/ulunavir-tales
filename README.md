@@ -19,6 +19,12 @@ Ulunavir Tales is a static single-page app designed for GitHub Pages, with a cle
 - Local demo mode that persists app data in `localStorage`
 - Firebase-ready runtime config seam
 
+## Temporary NPC dialogue
+
+Use `[npc: Market guard] The gates close at dusk.` on a separate line in Markdown. The editor’s **NPC dialogue** button inserts this marker at the cursor or wraps selected lines. Only the visible name is needed. NPCs share one color scheme, have no portrait and require no entry in a chapter file’s `characters` array.
+
+In **Creator → Character library**, admins can use **Convert to NPC** to preview and confirm the replacement of a character and all its skins. The operation rewrites matching dialogue tags across chapters, keeps explicit per-line names such as `???`, and removes the matching chapter records and library character. Back out before confirming to leave everything unchanged.
+
 ## File structure
 
 - [index.html](./index.html)

@@ -1,3 +1,4 @@
+import { NPC_STYLE, npcMarker } from "./npc.js";
 import { libraryLink, resolveRecord } from "./character-library.js";
 import { openLibrary } from "./library-dialog.js";
 import { createDataAdapter } from "./data.js";
@@ -1767,7 +1768,7 @@ function renderMarkdownLink(match, label, url) {
 }
 
 function renderDialogBlock(dialog, characters) {
-  const character = characters.get(normalizeCharacterKey(dialog.characterName));
+  const character = dialog.npc ? NPC_STYLE : characters.get(normalizeCharacterKey(dialog.characterName));
   const mainColor = normalizeCharacterColor(character?.mainColor, "#705846");
   const secondaryColor = normalizeCharacterColor(character?.secondaryColor, "#c3a77a");
   const displayName = dialog.displayName?.trim() || character?.displayName || character?.name || dialog.characterName;
@@ -1791,10 +1792,11 @@ function renderMarkdown(markdown, options = {}) {
   const showMusicCues = Boolean(options.showMusicCues);
   const dialogs = [];
   const dialogProtectedSource = source.replace(
-    /^\s*\[dialog:\s*([^:\]\r\n]+?)(?:\s*:\s*([^\]\r\n]+?))?\]\s*(.*?)\s*$/gim,
-    (_, characterName, displayName, message) => {
+    /^[ \t]*```[\s\S]*?(?:```|(?![\s\S]))|^\s*\[(?:dialog:[ \t]*([^:\]\r\n]+?)(?:[ \t]*:[ \t]*([^\]\r\n]+?))?|npc:[ \t]*([^\[\]\r\n]+?))\][ \t]*(.*?)\s*$/gim,
+    (whole, characterName, displayName, npc, message) => {
+      if (!characterName && !npc?.trim()) return whole;
       const token = `ULUNAVIR_DIALOG_BLOCK_${dialogs.length}`;
-      dialogs.push({ characterName: characterName.trim(), displayName: displayName?.trim() ?? "", message });
+      dialogs.push({ characterName: characterName?.trim(), displayName: (npc || displayName)?.trim() ?? "", npc: Boolean(npc), message });
       return `\n\n${token}\n\n`;
     },
   );
@@ -1927,7 +1929,7 @@ function getChapterTextStats(body = "", mode = "markdown") {
       .replace(/\[music-end:\s*[^\]]+\]/gi, " ")
       .replace(/\[music:\s*[^\]]+\]/gi, " ")
       .replace(/\[video:\s*[^\]]+\]/gi, " ")
-      .replace(/^\s*\[dialog:\s*[^\]]+\]\s*/gim, "")
+      .replace(/^\s*\[(?:dialog|npc):[^\]\r\n]+\][ \t]*/gim, "")
       .replace(/\[([^\]]+)]\([^)]+\)/g, "$1")
       .replace(/[#>*_`~\-]/g, " ");
   }
@@ -3257,7 +3259,8 @@ function renderCharacterPanel(chapter) {
           <p class="muted">Use a shared skin or create a local speaker. Each appearance has its own dialogue ID.</p>
         </div>
         <div class="card-actions">
-          ${markdownMode ? `<button class="ghost-button" type="button" data-action="character-library" data-chapter-id="${escapeHtml(chapter.id)}">Add from library</button>` : ""}
+          ${markdownMode ? `<button class="ghost-button" type="button" data-action="character-library" data-chapter-id="${escapeHtml(chapter.id)}">Add from library</button>
+            <button class="small-button" type="button" data-action="open-npc">NPC dialogue</button>` : ""}
           <span class="pill">${characters.length} character(s)</span>
           <button class="small-button" type="button" data-action="export-characters" ${characters.length ? "" : "disabled"}>Export</button>
           <button class="small-button" type="button" data-action="open-character-import">Import</button>
@@ -3298,7 +3301,7 @@ function renderCharacterPanel(chapter) {
             <button id="cancel-character-edit-button" class="small-button" data-action="cancel-character-edit" type="button" hidden>Cancel</button>
           </div>
         </div>
-        <div class="notice character-syntax"><span class="mono">Use [dialog: jv] Hello or [dialog: jv: ???] Hello.</span></div>
+        <div class="notice character-syntax"><span class="mono">Use [dialog: jv] Hello or [dialog: jv: ???] Hello. For a temporary speaker, use [npc: Guard] Halt!</span></div>
       ` : '<div class="notice">Character dialogue blocks are available in Markdown Mode only.</div>'}
       <div class="character-list">
         ${characters.length ? characters.map((character) => {
@@ -3971,6 +3974,7 @@ function renderChapterEditor(story, arc, chapter, readableChapters, chapterIndex
                   <span class="editor-mode-label">${renderMode === "html" ? "Word document" : "Markdown"}</span>
                 </div>
                 <div class="card-actions">
+                  ${renderMode === "markdown" ? '<button class="ghost-button" type="button" data-action="open-npc">NPC dialogue</button>' : ""}
                   <button class="ghost-button" type="button" data-action="open-docx-import">Import .docx</button>
                   ${renderMode === "html" ? '<button class="ghost-button" type="button" data-action="switch-markdown-mode">Markdown Mode</button>' : ""}
                 </div>
@@ -3985,6 +3989,16 @@ function renderChapterEditor(story, arc, chapter, readableChapters, chapterIndex
                   <button class="small-button" type="button" data-action="clear-html-background" aria-label="Use site background" title="Use site background">×</button>
                 </div>
               ` : ""}
+              ${renderMode === "markdown" ? `
+                <template id="npc-template">
+                  <form class="cast-body">
+                    <h3 id="npc-heading">NPC dialogue</h3>
+                    <label>Display name<input name="npcName" placeholder="Market guard" required maxlength="100" autofocus></label>
+                    <p class="muted">A temporary speaker uses the default NPC colors and stays out of the character list.</p>
+                    <footer><button class="small-button" type="button" data-action="close-npc">Cancel</button>
+                      <button class="primary-button" type="submit">Insert dialogue</button></footer>
+                  </form>
+                </template>` : ""}
               <textarea id="chapter-body-input" class="markdown-area" ${renderMode === "html" ? "disabled" : ""}>${escapeHtml(chapter.body)}</textarea>
               <details class="editor-disclosure" data-panel="publishing">
                 <summary>Cover &amp; publication <span>${isChapterPublished(chapter) ? "Published" : "Draft"}</span></summary>
@@ -5310,6 +5324,39 @@ document.addEventListener("click", async (event) => {
       ? `${displayName}'s character settings and dialogue references were updated.`
       : `${displayName} was added with the dialogue ID ${dialogId}.`;
     return render();
+  }
+
+  if (action === "open-npc" || action === "close-npc") {
+    if (action === "close-npc") return actionTarget.closest("dialog").close();
+    const textarea = document.querySelector("#chapter-body-input");
+    if (!textarea || textarea.disabled) return;
+    const dialog = document.createElement("dialog");
+    dialog.id = "npc-dialog";
+    dialog.className = "cast-library";
+    dialog.setAttribute("aria-labelledby", "npc-heading");
+    dialog.append(document.querySelector("#npc-template").content.cloneNode(true));
+    appRoot.append(dialog);
+    dialog.onclose = () => dialog.remove();
+    const form = dialog.querySelector("form");
+    const input = form.elements.npcName;
+    input.oninput = () => input.setCustomValidity("");
+    form.onsubmit = event => {
+      event.preventDefault();
+      let marker;
+      try { marker = npcMarker(input.value); }
+      catch (error) {
+        input.setCustomValidity(error.message);
+        input.reportValidity();
+        return;
+      }
+      const selected = textarea.value.slice(textarea.selectionStart, textarea.selectionEnd);
+      const text = selected.split("\n").map(line => line.trim() ? marker + " " + line : line).join("\n");
+      dialog.close();
+      insertTextIntoTextarea(textarea, selected.trim() ? text : marker + " ");
+    };
+    dialog.showModal();
+    input.select();
+    return;
   }
 
   if (action === "insert-dialog-marker") {

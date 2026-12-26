@@ -1,3 +1,4 @@
+import { npcMarker } from "./npc.js";
 import { appearanceHistory, appearanceKey, defaultSkin, resolveRecord } from "./character-library.js";
 
 export const skinKey = (person, skin) => JSON.stringify([person.id, skin.id]);
@@ -74,6 +75,29 @@ function sameData(a, b) {
     && keys.every(key => Object.hasOwn(b, key) && sameData(a[key], b[key]));
 }
 
+function chapterImpact(chapter, before, characters, text, counts) {
+  const body = chapter.body ?? "";
+  if (sameData(before, characters) && text === body) return null;
+  const patch = text === body ? {characters} : {characters,body:text};
+  return {id:chapter.id, title:chapter.title, ...counts, before, body, arcId:chapter.arcId,
+    renderMode:chapter.renderMode, patch};
+}
+
+function convertNpcLines(chapter, keys, name, characters, local, linked) {
+  const body = chapter.body ?? "";
+  let count = 0, overrides = 0;
+  // Only change speaker tags at line starts. Leave examples in code blocks intact.
+  const text = chapter.renderMode === "html" ? body : body.replace(
+    /^[ \t]*```[\s\S]*?(?:```|(?![\s\S]))|^([ \t]*)\[dialog:[ \t]*([^:\]\r\n]+?)(?:[ \t]*:[ \t]*([^\]\r\n]+?))?\]/gim,
+    (whole, indent, alias, override) => {
+      if (!alias || !keys.has(normalize(alias))) return whole;
+      count++;
+      if (override?.trim()) overrides++;
+      return indent + npcMarker(override?.trim() || name);
+    });
+  return chapterImpact(chapter, chapter.characters, characters, text, {local, linked, count, overrides});
+}
+
 function planChapter(chapter, merge) {
   const before = chapter.characters ?? [];
   const replacements = new Map();
@@ -84,12 +108,13 @@ function planChapter(chapter, merge) {
     const direct = Boolean(record.libraryCharacterId || record.librarySkinId);
     const id = direct
       ? merge.links.get(JSON.stringify([record.libraryCharacterId,record.librarySkinId]))
-      : merge.legacy.get(appearanceKey(record));
+      : merge.npcMatch ? merge.npcMatch(chapter, record) : merge.legacy.get(appearanceKey(record));
     if (id === null) throw new Error("Two skins match a local appearance in " + chapter.title + ". Link it to the correct skin first.");
     if (!id) return record;
     if (direct) linked++; else local++;
     const alias = record.dialogId || record.name;
     keys.add(normalize(alias));
+    if (merge.npcName) return record;
     const next = resolveRecord({...record,libraryCharacterId:merge.kept.id,librarySkinId:id},merge.next);
     if (id === merge.kept.defaultSkinId) {
       const canonical = record.libraryCharacterId === merge.kept.id && record.librarySkinId === id;
@@ -104,6 +129,10 @@ function planChapter(chapter, merge) {
     const alias = normalize(row.dialogId || row.name);
     if (aliases.has(alias) && keys.has(alias)) throw new Error("Ambiguous dialogue ID in " + chapter.title);
     aliases.add(alias);
+  }
+  if (merge.npcName) {
+    const remaining = rows.filter(row => !keys.has(normalize(row.dialogId || row.name)));
+    return convertNpcLines(chapter, keys, merge.npcName, remaining, local, linked);
   }
   // An HTML block is not a dialogue marker. Leave its local aliases intact.
   if (duplicates.size > 1 && chapter.renderMode !== "html") {
@@ -123,10 +152,7 @@ function planChapter(chapter, merge) {
     return prefix+rewrite.get(key);
   });
   const characters = rows.filter(row => !replacements.has(row));
-  const patch = text === body ? {characters} : {characters,body:text};
-  if (sameData(before, characters) && text === body) return null;
-  return {id:chapter.id,title:chapter.title,local,linked,count,renamed,removed:replacements.size,
-    before,body,arcId:chapter.arcId,renderMode:chapter.renderMode,patch};
+  return chapterImpact(chapter, before, characters, text, {local,linked,count,renamed,removed:replacements.size});
 }
 
 function planUpdates(merge, chapters) {
@@ -167,6 +193,30 @@ export function planConversion(library, sourceId, targetId, chapters, skinName) 
     characters:library.characters.filter(p => p !== source).map(p => p === target ? kept : p)};
   const updates = planUpdates({next, kept, links, legacy:legacyLinks(library, links)}, chapters);
   return {next, kept, converted, updates};
+}
+
+export function planNpcConversion(library, sourceId, chapters, displayName, included = new Set()) {
+  const source = library.characters.find(p => p.id === sourceId);
+  if (!source) throw new Error("Choose an existing character.");
+  npcMarker(displayName);
+  const npcName = displayName.trim();
+  const links = new Map(source.skins.map(s => [skinKey(source, s), source.id]));
+  const legacy = legacyLinks(library, links);
+  // Only offer a loose local match when no global skin owns that exact appearance.
+  const nameAndId = key => JSON.stringify(JSON.parse(key).slice(0,2));
+  const pairs = new Set([...legacy].filter(([,id]) => id === sourceId).map(([key]) => nameAndId(key)));
+  const candidates = [];
+  function npcMatch(chapter, record) {
+    const fp = appearanceKey(record);
+    if (legacy.has(fp)) return legacy.get(fp);
+    if (!pairs.has(nameAndId(fp))) return;
+    const key = JSON.stringify([chapter.id, fp]);
+    candidates.push({key, title:chapter.title || chapter.id, alias:record.dialogId || record.name});
+    if (included.has(key)) return sourceId;
+  }
+  const updates = planUpdates({links, npcMatch, npcName}, chapters);
+  const next = {...library, revision:library.revision + 1, characters:library.characters.filter(p => p !== source)};
+  return {next, updates, npcName, candidates};
 }
 
 export function checkMergeSnapshot(change, current) {

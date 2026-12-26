@@ -1,4 +1,5 @@
-import { planConversion, planMerge, skinKey } from "./library-merge.js";
+import { NPC_STYLE, npcMarker } from "./npc.js";
+import { planConversion, planMerge, planNpcConversion, skinKey } from "./library-merge.js";
 import { assignSkin, changeLibrary, defaultSkin, resolveRecord } from "./character-library.js";
 import "./library-dialog.css";
 
@@ -95,7 +96,8 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
         section.innerHTML = `<header><h3>${esc(person.name)}</h3><div>
           ${merging ? button(selected.has(primaryKey) ? "Deselect character" : "Select character", "select")
             : admin ? button("Edit character", "character")+button("New skin","new-skin")
-              + (canManage && library.characters.length > 1 ? button("Convert to skin", "convert") : "") : ""}
+              + (canManage && library.characters.length > 1 ? button("Convert to skin", "convert") : "")
+              + (canManage ? button("Convert to NPC", "npc") : "") : ""}
           </div></header><div class="cast-cards"></div>`;
         const sectionButton = section.querySelector('[data-cast="select"]');
         const checkboxes = new Map();
@@ -106,6 +108,7 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
           section.querySelector('[data-cast="new-skin"]').onclick = () => edit(person);
           const convert = section.querySelector('[data-cast="convert"]');
           if (convert) convert.onclick = () => scanChapters(chapters => reviewConversion(person, chapters));
+          if (canManage) section.querySelector('[data-cast="npc"]').onclick = () => scanChapters(chapters => reviewNpc(person, chapters));
         }
         for (const skin of skins) {
           const card = document.createElement("article");
@@ -159,14 +162,74 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
     }
   }
 
-  function chapterImpact(updates, details = "") {
+  function chapterImpact(updates, details = "", localInfo = "Local matches use the original name, ID, portrait and colors.") {
     const sum = field => updates.reduce((n,u)=>n+u[field],0);
     const ordered = [...updates].sort((a,b) => b.count - a.count);
     return `<h3>${updates.length} chapters · ${sum("count")} dialogue lines</h3>
       <p>${sum("local")} local and ${sum("linked")} linked entries. ${details}</p>
-      <p>Local matches use the original name, ID, portrait and colors. Zero lines means the chapter lists the character without dialogue.</p>
+      <p>${localInfo} Zero lines means the chapter lists the character without dialogue.</p>
       ${updates.length ? `<ol>${ordered.map(u=>`<li>${esc(u.title || u.id)} · ${u.count} lines</li>`).join("")}</ol>` :
         "<p>No matching chapter entries. Only the library will change.</p>"}`;
+  }
+
+  function reviewNpc(source, chapters) {
+    say("All skins will use the same temporary speaker. Portraits and custom colors will be removed. Dialogue text stays intact.");
+    let plan;
+    const initial = defaultSkin(source).displayName || source.name;
+    form(`<h3>Convert ${esc(source.name)} to NPC</h3>
+      <label>NPC display name<input name="npcName" required maxlength="100" value="${esc(initial)}"></label>
+      <div id="cast-optional" hidden></div>
+      <div id="cast-impact" aria-live="polite"></div>
+      <label class="cast-toggle"><input type="checkbox" name="confirm" required>Update the listed chapters and remove ${esc(source.name)} and all its skins (${source.skins.length}) from the library</label>`,
+      "Convert to NPC", async ({npcName, confirm}) => {
+        if (!confirm || !plan || plan.npcName !== npcName) return;
+        say("Saving library and chapter changes together…");
+        await adapter.saveLibrary(plan.next, plan.updates);
+        library = plan.next;
+        query = "";
+        browse("Converted " + source.name + " to NPC " + npcName + ". Updated " + plan.updates.length + " chapters.");
+      });
+    const input = $('input[name="npcName"]');
+    const optional = $("#cast-optional");
+    const included = new Set();
+    const confirm = $('input[name="confirm"]');
+    const submit = $('button[type="submit"]');
+    const impact = $("#cast-impact");
+    const refresh = () => {
+      confirm.checked = false;
+      confirm.disabled = submit.disabled = true;
+      plan = null;
+      try {
+        plan = planNpcConversion(library, source.id, chapters, input.value, included);
+        if (optional.hidden && plan.candidates.length) {
+          optional.hidden = false;
+          optional.innerHTML = `<p>Same name and ID, different portrait or colors. Select any additional local entries to convert.</p>
+            ${plan.candidates.map(c => `<label class="cast-toggle"><input type="checkbox">${esc(c.title)} · ${esc(c.alias)}</label>`).join("")}`;
+          const choices = plan.candidates;
+          optional.querySelectorAll("input").forEach((box, i) => {
+            box.onchange = () => {
+              const key = choices[i].key;
+              if (box.checked) included.add(key);
+              else included.delete(key);
+              refresh();
+            };
+          });
+        }
+        const overrides = plan.updates.reduce((n, u) => n + u.overrides, 0);
+        impact.innerHTML = `<article><strong style="color:${NPC_STYLE.secondaryColor};border-left:5px solid ${NPC_STYLE.mainColor};padding-left:10px">${esc(plan.npcName)}</strong>
+          <small>${esc(npcMarker(plan.npcName))} · Default NPC colors</small></article>
+          ${chapterImpact(plan.updates, overrides ? "Preserved per-line names · " + overrides : "",
+            "Includes exact matches and any extra entries checked above.")}`;
+        confirm.disabled = false;
+      } catch (error) {
+        impact.textContent = error.message;
+      }
+    };
+    input.oninput = refresh;
+    confirm.onchange = () => { submit.disabled = !plan || !confirm.checked; };
+    refresh();
+    input.focus();
+    input.select();
   }
 
   function reviewConversion(source, chapters) {

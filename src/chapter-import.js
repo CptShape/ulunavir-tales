@@ -1,3 +1,5 @@
+import { npcMarker } from "./npc.js";
+
 export const MAX_CHAPTER_FILES = 20;
 export const MAX_CHAPTER_FILE_BYTES = 750_000;
 const ITEM_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -97,6 +99,12 @@ export function parseChapterFile(text, readCharacters, readSoundtrack) {
       }
     }
 
+    if (/^\s*\[npc:/i.test(line)) {
+      const npc = /^\s*\[npc:([^\]\r\n]+)\][ \t]*(.+)$/i.exec(line);
+      if (!npc || !npc[2].trim()) throw new Error(`Line ${index + 1}: use [npc: Name] followed by speech on the same line.`);
+      try { npcMarker(npc[1]); }
+      catch (error) { throw new Error(`Line ${index + 1}: ${error.message}`); }
+    }
     const dialog = /^\s*\[dialog:\s*([^:\]\r\n]+?)(?:\s*:\s*([^\]\r\n]+?))?\][ \t]*(.*)$/i.exec(line);
     if (/^\s*\[dialog:/i.test(line)
       && (!dialog || !characterIds.has(characterKey(dialog[1])) || !dialog[3].trim())) {
