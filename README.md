@@ -19,6 +19,10 @@ Ulunavir Tales is a static single-page app designed for GitHub Pages, with a cle
 - Local demo mode that persists app data in `localStorage`
 - Firebase-ready runtime config seam
 
+## Character library filters
+
+Choose a story in **Character library**, then select an arc or leave **All arcs** selected. Search works within these results. Each matching character shows its used skins first, with counts of distinct chapters listing each skin. **Chapter only** shows local appearances without a unique library match. The filters affect browsing only. Confirmed library changes still apply across stories.
+
 ## Temporary NPC dialogue
 
 Use `[npc: Market guard] The gates close at dusk.` on a separate line in Markdown. The editor’s **NPC dialogue** button inserts this marker at the cursor or wraps selected lines. Only the visible name is needed. NPCs share one color scheme, have no portrait and require no entry in a chapter file’s `characters` array.

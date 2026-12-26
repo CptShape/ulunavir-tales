@@ -5097,6 +5097,7 @@ document.addEventListener("click", async (event) => {
     if (id && (!chapter || state.route.params.chapterId !== id)) return;
     return openLibrary({
       adapter: state.adapter, admin: isAdmin() || state.adapter.mode === "local",
+      user: state.authClient.auth?.currentUser, canEditStory,
       signedIn: Boolean(state.authClient.auth?.currentUser),
       onLogin: id ? null : async () => {
         const result = await state.authClient.signIn();

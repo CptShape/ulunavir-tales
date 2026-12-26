@@ -1,10 +1,11 @@
+import { castArcs, filterCast, listCastStories } from "./library-filter.js";
 import { NPC_STYLE, npcMarker } from "./npc.js";
 import { planConversion, planMerge, planNpcConversion, skinKey } from "./library-merge.js";
 import { assignSkin, changeLibrary, defaultSkin, resolveRecord } from "./character-library.js";
 import "./library-dialog.css";
 
 export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, normalizeUrl, makeId,
-  records = [], recordId, onAssign, onChange, onLogin, signedIn, onClose }) {
+  records = [], recordId, onAssign, onChange, onLogin, signedIn, onClose, user, canEditStory }) {
   if (document.querySelector("dialog.cast-library[open]")) return;
   const target = records.find(r => r.id === recordId);
   const modal = document.createElement("dialog");
@@ -37,6 +38,10 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
   try { library = await adapter.getLibrary(); }
   catch { status.textContent = "Could not load the library. Check your connection and try again."; return; }
   let query = "";
+  let stories, scope;
+  let arcId = "";
+  const forgetScope = () => { scope = null; arcId = ""; };
+  const countLabel = n => n + (n === 1 ? " chapter" : " chapters");
   const selected = new Set();
   let merging = false;
   let scanning = false;
@@ -45,12 +50,12 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
   const say = message => { status.textContent = message; };
   const button = (label, id, primary = false) =>
     `<button class="${primary ? "primary-button" : "small-button"}" type="button" data-cast="${id}">${label}</button>`;
-  const preview = (p, s) => `<div class="cast-preview" style="--ink:${s.mainColor};--accent:${s.secondaryColor}">
+  const preview = (p, s) => `<div class="cast-preview" style="--ink:${esc(s.mainColor ?? "#8f5f35")};--accent:${esc(s.secondaryColor ?? "#d7b56d")}">
     ${s.portraitUrl ? `<img loading="lazy" referrerpolicy="no-referrer" alt="" src="${esc(imageUrl(s.portraitUrl))}">` : '<span>No portrait</span>'}
     <div><strong>${esc(s.name)}</strong><div>${esc(s.displayName || p.name)}</div>
     <small><i></i><i></i> ${esc(s.dialogId)}</small></div></div>`;
 
-  function browse(message = "") {
+  async function browse(message = "") {
     const canManage = admin && !onAssign;
     modal.scrollTop = 0;
     say(message || (target ? `Choose a skin for [dialog: ${target.dialogId}]. The chapter text stays unchanged.`
@@ -61,9 +66,14 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
     body.innerHTML = `${access}<div class="cast-tools cast-toolbar"><input type="search" aria-label="Search library" placeholder="Find a character, skin or ID" value="${esc(query)}">
       ${merging ? button("Cancel", "cancel-merge")+button("Review merge","review",true)
         : (canManage ? button("Merge duplicates", "merge") : "") + (admin ? button("New character", "new", true) : "")}
-      </div><div class="cast-list"></div>`;
+      <div class="cast-filters">
+        <label>Story<select name="story" disabled><option value="">Loading stories…</option></select></label>
+        <label>Arc<select name="arc" disabled><option value="">All arcs</option></select></label>
+        ${button("Clear filters","clear")}
+      </div></div>
+      <small class="cast-count" aria-live="polite"></small><div class="cast-list"></div>`;
     if ($('[data-cast="login"]')) $('[data-cast="login"]').onclick = async () => {
-      try { await onLogin(); admin = true; signedIn = true; browse("Signed in as site administrator."); }
+      try { await onLogin(); admin = true; signedIn = true; stories = null; forgetScope(); browse("Signed in as site administrator."); }
       catch (err) { say(err.message); }
     };
     const review = $('[data-cast="review"]');
@@ -79,17 +89,37 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
     } else if (canManage) {
       $('[data-cast="merge"]').onclick = () => { merging = true; browse(); };
     }
-    const search = $("input");
+    const search = $('input[type="search"]');
+    const storySelect = $('select[name="story"]');
+    const arcSelect = $('select[name="arc"]');
+    const reset = $('[data-cast="clear"]');
+    const count = $(".cast-count");
     const list = $(".cast-list");
+    let cast = scope && filterCast(library, scope.arcs, arcId);
+    let loading = false;
+    const arcOptions = () => {
+      arcSelect.replaceChildren(new Option("All arcs", ""));
+      for (const arc of scope?.arcs ?? []) arcSelect.add(new Option(arc.title, arc.id));
+      arcSelect.value = arcId;
+      arcSelect.disabled = !scope?.arcs.length;
+    };
     const draw = () => {
       query = search.value;
       const needle = query.trim().toLowerCase();
       list.replaceChildren();
+      reset.disabled = !(query || scope || loading);
+      if (loading) {
+        count.textContent = "Loading chapter characters…";
+        return;
+      }
       for (const person of [...library.characters].sort((a,b) => a.name.localeCompare(b.name))) {
+        const appearances = cast?.people.get(person.id);
+        if (cast && !appearances) continue;
         const primary = defaultSkin(person);
         const matches = s => [person.name, s.name, s.displayName, s.dialogId].join(" ").toLowerCase().includes(needle);
         if (!person.skins.some(matches)) continue;
         const ordered = [primary, ...person.skins.filter(s => s.id !== primary.id)];
+        if (appearances) ordered.sort((a,b) => Number(appearances.has(b.id)) - Number(appearances.has(a.id)));
         const skins = merging ? ordered : ordered.filter(matches);
         const primaryKey = skinKey(person, primary);
         const section = document.createElement("section");
@@ -115,7 +145,9 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
           const used = records.filter(c => c.libraryCharacterId === person.id && c.librarySkinId === skin.id);
           const isDefault = skin.id === primary.id;
           const key = skinKey(person,skin);
-          card.innerHTML = (isDefault ? '<small class="cast-default">Default skin</small>' : "") + preview(person,skin) +
+          const chapterCount = appearances?.get(skin.id)?.size;
+          const badges = [isDefault ? "Default skin" : "", chapterCount ? countLabel(chapterCount) : ""].filter(Boolean);
+          card.innerHTML = (badges.length ? `<small class="cast-default">${badges.join(" · ")}</small>` : "") + preview(person,skin) +
             (used.length ? `<small>In chapter · ${used.map(c=>esc(c.dialogId)).join(", ")}</small>` : "") +
             (merging ? `<label class="cast-toggle"><input type="checkbox" ${selected.has(key) ? "checked" : ""}>Merge this skin</label>`
               : `<footer>${onAssign ? button(target ? "Switch skin" : "Use skin", "choose") : ""}${admin ? button(isDefault ? "Edit default skin" : "Edit skin","edit") : ""}</footer>`);
@@ -136,18 +168,87 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
         }
         list.append(section);
       }
-      if (!list.childElementCount) list.textContent = "No matching skins.";
+      const total = list.childElementCount;
+      const copies = !merging && cast ? cast.local.filter(({record}) =>
+        [record.displayName,record.dialogId].join(" ").toLowerCase().includes(needle)) : [];
+      count.textContent = total + (total === 1 ? " library character" : " library characters")
+        + (copies.length ? " · " + copies.length + (copies.length === 1 ? " chapter-only entry" : " chapter-only entries") : "")
+        + (cast && canManage ? " · Filters only change this list. Library edits apply across stories." : "");
+      if (copies.length) {
+        const section = document.createElement("section");
+        section.innerHTML = `<h3>Chapter only</h3>
+          <small>These appearances have no unique library match. They are shown here for reference.</small>
+          <div class="cast-cards">${copies.map(({record,chapters}) =>
+            `<article>${preview({}, {...record,name:record.displayName,displayName:countLabel(chapters.size)})}</article>`).join("")}</div>`;
+        list.append(section);
+      }
+      if (!list.childElementCount) list.textContent = "No matching characters.";
     };
     if (admin && !merging) $('[data-cast="new"]').onclick = () => edit();
     search.oninput = draw;
+    arcSelect.onchange = () => {
+      arcId = arcSelect.value;
+      cast = filterCast(library, scope.arcs, arcId);
+      modal.scrollTop = 0;
+      draw();
+    };
+    let request = 0;
+    storySelect.onchange = async () => {
+      const id = storySelect.value;
+      const current = ++request;
+      forgetScope();
+      cast = null;
+      loading = Boolean(id);
+      modal.scrollTop = 0;
+      arcOptions();
+      draw();
+      if (!id) return;
+      try {
+        const story = await adapter.getStory(id, {readOnly:true});
+        if (!storySelect.isConnected || current !== request) return;
+        if (!story) throw new Error("Story unavailable");
+        scope = {id, arcs:castArcs(story, admin || canEditStory(story))};
+        cast = filterCast(library, scope.arcs, arcId);
+        loading = false;
+        arcOptions();
+        draw();
+      } catch {
+        if (!storySelect.isConnected || current !== request) return;
+        loading = false;
+        storySelect.value = "";
+        forgetScope();
+        cast = null;
+        draw();
+        count.textContent = "Could not load this story. Showing all stories. Select it again to retry.";
+      }
+    };
+    reset.onclick = () => {
+      search.value = "";
+      storySelect.value = "";
+      storySelect.onchange();
+      search.focus();
+    };
+    arcOptions();
     draw();
     search.focus();
+    try {
+      stories ??= listCastStories(adapter, admin, user);
+      const options = await stories;
+      if (!storySelect.isConnected) return;
+      storySelect.replaceChildren(new Option("All stories", ""));
+      for (const story of options) storySelect.add(new Option(story.title, story.id));
+      storySelect.value = scope?.id ?? "";
+      storySelect.disabled = scanning || !options.length;
+    } catch {
+      stories = null;
+      storySelect.replaceChildren(new Option("Stories unavailable", ""));
+    }
   }
 
   async function scanChapters(review) {
     if (scanning) return;
     scanning = true;
-    const controls = [...body.querySelectorAll("button,input")];
+    const controls = [...body.querySelectorAll("button,input,select")];
     controls.forEach(el => el.disabled = true);
     say("Checking linked and older chapter records…");
     modal.scrollTop = 0;
@@ -172,6 +273,20 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
         "<p>No matching chapter entries. Only the library will change.</p>"}`;
   }
 
+  async function applyPlan(plan) {
+    say("Saving library and chapter changes together…");
+    await adapter.saveLibrary(plan.next, plan.updates);
+    library = plan.next;
+    if (scope) {
+      const changes = new Map(plan.updates.map(u => [u.id, u.patch.characters]));
+      for (const arc of scope.arcs) {
+        for (const chapter of arc.chapters) {
+          if (changes.has(chapter.id)) chapter.characters = changes.get(chapter.id);
+        }
+      }
+    }
+  }
+
   function reviewNpc(source, chapters) {
     say("All skins will use the same temporary speaker. Portraits and custom colors will be removed. Dialogue text stays intact.");
     let plan;
@@ -183,9 +298,7 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
       <label class="cast-toggle"><input type="checkbox" name="confirm" required>Update the listed chapters and remove ${esc(source.name)} and all its skins (${source.skins.length}) from the library</label>`,
       "Convert to NPC", async ({npcName, confirm}) => {
         if (!confirm || !plan || plan.npcName !== npcName) return;
-        say("Saving library and chapter changes together…");
-        await adapter.saveLibrary(plan.next, plan.updates);
-        library = plan.next;
+        await applyPlan(plan);
         query = "";
         browse("Converted " + source.name + " to NPC " + npcName + ". Updated " + plan.updates.length + " chapters.");
       });
@@ -246,9 +359,7 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
       <label class="cast-toggle"><input type="checkbox" name="confirm" required disabled>Move all skins, update the listed chapters and remove ${esc(source.name)} as a separate character</label>`,
       "Convert & update chapters", async ({destination, confirm}) => {
         if (!confirm || !plan || plan.kept.id !== destination) return;
-        say("Saving library and chapter changes together…");
-        await adapter.saveLibrary(plan.next, plan.updates);
-        library = plan.next;
+        await applyPlan(plan);
         query = plan.kept.name;
         browse("Moved " + source.name + " to " + query + ". Updated " + plan.updates.length + " chapters.");
       });
@@ -294,9 +405,7 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
       <label class="cast-toggle"><input type="checkbox" name="confirm" required>Apply to all listed chapters and remove the selected duplicates</label>`,
       "Merge & update chapters", async ({keep,confirm}) => {
         if (!confirm || !plan || plan.kept.defaultSkinId !== choices[keep].skin.id || plan.kept.id !== choices[keep].person.id) return;
-        say("Saving library and chapter changes together…");
-        await adapter.saveLibrary(plan.next, plan.updates);
-        library = plan.next;
+        await applyPlan(plan);
         query = plan.kept.name;
         merging = false;
         selected.clear();
@@ -380,6 +489,7 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
           {id:skin?.id ?? makeId("skin"), ...values}, Boolean(makeDefault));
         await adapter.saveLibrary(next);
         library = next;
+        if (!person) forgetScope();
         onChange?.(next);
         if (onAssign) records = records.map(r => resolveRecord(r, next));
         query = name;

@@ -469,8 +469,12 @@ function createLocalAdapter() {
           arcs: (story.arcIds ?? []).map((arcId) => ({ id: arcId })),
         }));
     },
-    async getStory(storyId) {
+    async getStory(storyId, {readOnly = false} = {}) {
       const state = loadLocalState();
+      if (readOnly) {
+        const story = state.stories[storyId];
+        return story ? normalizeStory(story, state) : null;
+      }
       let changed = false;
       for (const arcId of state.stories[storyId]?.arcIds ?? []) {
         changed = ensureLocalArcMigration(state, arcId) || changed;
