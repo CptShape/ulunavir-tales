@@ -55,7 +55,13 @@ body:has(.cast-library[open]) { overflow:hidden; }
 .cast-library #cast-impact { display:grid; min-width:0; overflow-wrap:anywhere; gap:10px; margin:8px 0; }
 .cast-library #cast-impact ol { max-height:22vh; margin:0; overflow:auto; color:#dacbb6; }
 .cast-library input[readonly] { color:#b6aca0; }
+#cast-example { display:grid; grid-template-columns:minmax(0, 2fr) minmax(0, 3fr); gap:16px; align-items:center; min-width:0; }
+#cast-example .markdown-preview { font-size:1rem; line-height:1.4; }
+#cast-example .dialog-block { margin:0; padding:12px 14px; gap:6px; }
+#cast-example .dialog-content.has-portrait { grid-template-columns:44px minmax(0,1fr); align-items:center; gap:10px; }
+#cast-example .dialog-portrait { width:44px; min-width:44px; height:44px; }
 @media(max-width:640px) {
+  #cast-example { grid-template-columns:minmax(0,1fr); gap:10px; }
   .cast-library > header { padding:12px; }
   .cast-library h2 { font-size:1.12rem; }
   .cast-library .cast-body { padding:12px; }

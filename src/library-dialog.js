@@ -5,7 +5,7 @@ import { assignSkin, changeLibrary, defaultSkin, resolveRecord } from "./charact
 import "./library-dialog.css";
 
 export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, normalizeUrl, makeId,
-  records = [], recordId, onAssign, onChange, onLogin, signedIn, onClose, user, canEditStory }) {
+  records = [], recordId, onAssign, onChange, onLogin, signedIn, onClose, user, canEditStory, renderDialogueBox }) {
   if (document.querySelector("dialog.cast-library[open]")) return;
   const target = records.find(r => r.id === recordId);
   const modal = document.createElement("dialog");
@@ -30,6 +30,11 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
   modal.showModal();
   modal.addEventListener("error", event => {
     if (event.target.tagName !== "IMG") return;
+    if (event.target.classList.contains("dialog-portrait")) {
+      event.target.parentElement?.classList.remove("has-portrait");
+      event.target.remove();
+      return;
+    }
     const fallback = document.createElement("span");
     fallback.textContent = "Unavailable";
     event.target.replaceWith(fallback);
@@ -496,10 +501,21 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
         browse("Saved to the global library.");
         modal.scrollTop = 0;
       });
-    const update = () => {
+    const example = $("#cast-example");
+    const update = event => {
+      if (event?.target.type === "color") {
+        const primary = event.target.name === "mainColor";
+        example.querySelector(".cast-preview").style.setProperty(primary ? "--ink" : "--accent", event.target.value);
+        example.querySelector(".dialog-block").style.setProperty(primary ? "--dialog-main" : "--dialog-secondary", event.target.value);
+        return;
+      }
       const {person:name, ...values} = Object.fromEntries(new FormData($("form")));
       if (!/^https?:\/\//i.test(values.portraitUrl)) values.portraitUrl = "";
-      $("#cast-example").innerHTML = preview({name},values);
+      const speaker = values.displayName.trim() || name.trim() || "Speaker";
+      example.innerHTML = preview({name}, values) + `
+        <div class="markdown-preview folio-prose" data-preview-mode="markdown" role="group" aria-label="Dialogue preview">
+          ${renderDialogueBox(values, speaker, "“Hazırsan başlayalım.”")}
+        </div>`;
     };
     const idField = $('input[name="dialogId"]');
     let customId = Boolean(skin);
@@ -512,7 +528,7 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
           .normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replaceAll("ı","i")
           .replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,80);
       }
-      if (event.target.name !== "portraitUrl") update();
+      if (event.target.name !== "portraitUrl") update(event);
     };
     $("form").onchange = update;
     update();

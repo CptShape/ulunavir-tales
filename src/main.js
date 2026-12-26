@@ -1769,16 +1769,20 @@ function renderMarkdownLink(match, label, url) {
 
 function renderDialogBlock(dialog, characters) {
   const character = dialog.npc ? NPC_STYLE : characters.get(normalizeCharacterKey(dialog.characterName));
+  const displayName = dialog.displayName?.trim() || character?.displayName || character?.name || dialog.characterName;
+  return renderDialogueBox(character, displayName, dialog.message);
+}
+
+function renderDialogueBox(character, displayName, message) {
   const mainColor = normalizeCharacterColor(character?.mainColor, "#705846");
   const secondaryColor = normalizeCharacterColor(character?.secondaryColor, "#c3a77a");
-  const displayName = dialog.displayName?.trim() || character?.displayName || character?.name || dialog.characterName;
   const portraitUrl = character?.portraitUrl ? getDisplayImageUrl(character.portraitUrl) : "";
   return `
     <blockquote class="dialog-block ${character ? "" : "is-missing"}" style="--dialog-main: ${mainColor}; --dialog-secondary: ${secondaryColor};">
       <div class="dialog-speaker">${escapeHtml(displayName)}</div>
       <div class="dialog-content ${portraitUrl ? "has-portrait" : ""}">
         ${portraitUrl ? `<img class="dialog-portrait" referrerpolicy="no-referrer" src="${escapeHtml(portraitUrl)}" alt="${escapeHtml(displayName)}" loading="lazy" />` : ""}
-        <div class="dialog-message">${renderInlineDialogMarkdown(dialog.message)}</div>
+        <div class="dialog-message">${renderInlineDialogMarkdown(message)}</div>
       </div>
     </blockquote>
   `;
@@ -5097,7 +5101,7 @@ document.addEventListener("click", async (event) => {
     if (id && (!chapter || state.route.params.chapterId !== id)) return;
     return openLibrary({
       adapter: state.adapter, admin: isAdmin() || state.adapter.mode === "local",
-      user: state.authClient.auth?.currentUser, canEditStory,
+      user: state.authClient.auth?.currentUser, canEditStory, renderDialogueBox,
       signedIn: Boolean(state.authClient.auth?.currentUser),
       onLogin: id ? null : async () => {
         const result = await state.authClient.signIn();
