@@ -1,4 +1,4 @@
-import { planMerge, skinKey } from "./library-merge.js";
+import { planConversion, planMerge, skinKey } from "./library-merge.js";
 import { assignSkin, changeLibrary, defaultSkin, resolveRecord } from "./character-library.js";
 import "./library-dialog.css";
 
@@ -50,16 +50,16 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
     <small><i></i><i></i> ${esc(s.dialogId)}</small></div></div>`;
 
   function browse(message = "") {
-    const canMerge = admin && !onAssign;
+    const canManage = admin && !onAssign;
     modal.scrollTop = 0;
     say(message || (target ? `Choose a skin for [dialog: ${target.dialogId}]. The chapter text stays unchanged.`
       : onAssign ? "Choose a skin to add. Use a distinct dialogue ID for each appearance." : "Shared across stories. Changes apply to linked characters only."));
     if (merging) say(message || "Select character checks its default skin. Check any other duplicates too. Unchecked skins stay separate under the surviving character.");
-    const access = admin ? (onAssign ? '<small>Manage duplicates from Creator → Character library.</small>' : "") : `<div class="cast-access"><span>${signedIn ? "Read only · Global changes require the site administrator account." : "Read only · Sign in as administrator to create, edit or merge characters."}</span>
+    const access = admin ? (onAssign ? '<small>Merge or convert characters from Creator → Character library.</small>' : "") : `<div class="cast-access"><span>${signedIn ? "Read only · Global changes require the site administrator account." : "Read only · Sign in as administrator to create, edit or merge characters."}</span>
       ${onLogin ? button(signedIn ? "Switch account" : "Log in", "login") : ""}</div>`;
     body.innerHTML = `${access}<div class="cast-tools cast-toolbar"><input type="search" aria-label="Search library" placeholder="Find a character, skin or ID" value="${esc(query)}">
       ${merging ? button("Cancel", "cancel-merge")+button("Review merge","review",true)
-        : (canMerge ? button("Merge duplicates", "merge") : "") + (admin ? button("New character", "new", true) : "")}
+        : (canManage ? button("Merge duplicates", "merge") : "") + (admin ? button("New character", "new", true) : "")}
       </div><div class="cast-list"></div>`;
     if ($('[data-cast="login"]')) $('[data-cast="login"]').onclick = async () => {
       try { await onLogin(); admin = true; signedIn = true; browse("Signed in as site administrator."); }
@@ -73,9 +73,9 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
     }
     if (merging) {
       $('[data-cast="cancel-merge"]').onclick = () => { merging = false; selected.clear(); browse(); };
-      review.onclick = reviewMerge;
+      review.onclick = () => scanChapters(reviewMerge);
       refreshSelection();
-    } else if (canMerge) {
+    } else if (canManage) {
       $('[data-cast="merge"]').onclick = () => { merging = true; browse(); };
     }
     const search = $("input");
@@ -94,7 +94,8 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
         const section = document.createElement("section");
         section.innerHTML = `<header><h3>${esc(person.name)}</h3><div>
           ${merging ? button(selected.has(primaryKey) ? "Deselect character" : "Select character", "select")
-            : admin ? button("Edit character", "character")+button("New skin","new-skin") : ""}
+            : admin ? button("Edit character", "character")+button("New skin","new-skin")
+              + (canManage && library.characters.length > 1 ? button("Convert to skin", "convert") : "") : ""}
           </div></header><div class="cast-cards"></div>`;
         const sectionButton = section.querySelector('[data-cast="select"]');
         const checkboxes = new Map();
@@ -103,6 +104,8 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
         } else if (admin) {
           section.querySelector('[data-cast="character"]').onclick = () => edit(person,primary,true);
           section.querySelector('[data-cast="new-skin"]').onclick = () => edit(person);
+          const convert = section.querySelector('[data-cast="convert"]');
+          if (convert) convert.onclick = () => scanChapters(chapters => reviewConversion(person, chapters));
         }
         for (const skin of skins) {
           const card = document.createElement("article");
@@ -138,7 +141,7 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
     search.focus();
   }
 
-  async function reviewMerge() {
+  async function scanChapters(review) {
     if (scanning) return;
     scanning = true;
     const controls = [...body.querySelectorAll("button,input")];
@@ -147,59 +150,116 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
     modal.scrollTop = 0;
     try {
       const chapters = await adapter.listMergeChapters();
-      if (!modal.open) return;
-      const choices = selectedEntries();
-      const label = ({person, skin}) => esc(person.name + " · " + skin.name);
-      const key = i => skinKey(choices[i].person, choices[i].skin);
-      say("Pick the default appearance to keep. All other checked entries will use it, including older chapter records.");
-      let plan;
-      form(`<h3>Keep this character & skin</h3>
-        ${choices.map((entry,i)=>`<label class="cast-choice"><input type="radio" name="keep" value="${i}" ${i===0?"checked":""}>
-          <div><b>${label(entry)}</b>${preview(entry.person,entry.skin)}</div></label>`).join("")}
-        <div id="cast-impact" aria-live="polite"></div>
-        <label class="cast-toggle"><input type="checkbox" name="confirm" required>Apply to all listed chapters and remove the selected duplicates</label>`,
-        "Merge & update chapters", async ({keep,confirm}) => {
-          if (!confirm || !plan || plan.kept.defaultSkinId !== choices[keep].skin.id || plan.kept.id !== choices[keep].person.id) return;
-          say("Saving library and chapter changes together…");
-          await adapter.saveLibrary(plan.next, plan.updates);
-          library = plan.next;
-          query = plan.kept.name;
-          merging = false;
-          selected.clear();
-          browse("Merged into " + query + ". Updated " + plan.updates.length + " chapters.");
-        });
-      const refresh = () => {
-        const index = $('input[name="keep"]:checked').value;
-        $('input[name="confirm"]').checked = false;
-        const submit = $('button[type="submit"]');
-        submit.disabled = true;
-        plan = null;
-        try {
-          plan = planMerge(library, selected, key(index), chapters);
-          const sum = field => plan.updates.reduce((n,u)=>n+u[field],0);
-          const retired = new Set(choices.map(c=>c.person.id)).size - 1;
-          const moved = plan.moved.map(x=>esc(x.p.name+" · "+x.s.name));
-          const ordered = [...plan.updates].sort((a,b) => b.count - a.count);
-          $("#cast-impact").innerHTML = `<h3>${plan.updates.length} chapters · ${sum("count")} dialogue lines</h3>
-            <p>${sum("local")} local and ${sum("linked")} linked entries. ${retired} duplicate character(s) removed.
-              ${sum("removed")} duplicate chapter entries consolidated. ${sum("renamed")} dialogue markers reassigned. Dialogue text and name overrides stay intact.</p>
-            <p>Local matches use the original name, ID, portrait and colors. Zero lines means the chapter lists the character without dialogue.</p>
-            ${moved.length ? `<p>Kept separately on ${esc(plan.kept.name)} · ${moved.join(", ")}</p>` : ""}
-            ${plan.updates.length ? `<ol>${ordered.map(u=>`<li>${esc(u.title || u.id)} · ${u.count} lines</li>`).join("")}</ol>` :
-              "<p>No matching chapter entries. Only the library will change.</p>"}`;
-          submit.disabled = false;
-        } catch (error) {
-          $("#cast-impact").textContent = error.message;
-        }
-      };
-      $("form").onchange = event => { if (event.target.name === "keep") refresh(); };
-      refresh();
+      if (modal.open) review(chapters);
     } catch (error) {
-      browse("Could not prepare merge. " + error.message);
+      browse("Could not prepare preview. " + error.message);
     } finally {
       scanning = false;
       if ($('[data-cast="review"]')) $('[data-cast="review"]').disabled = selected.size < 2;
     }
+  }
+
+  function chapterImpact(updates, details = "") {
+    const sum = field => updates.reduce((n,u)=>n+u[field],0);
+    const ordered = [...updates].sort((a,b) => b.count - a.count);
+    return `<h3>${updates.length} chapters · ${sum("count")} dialogue lines</h3>
+      <p>${sum("local")} local and ${sum("linked")} linked entries. ${details}</p>
+      <p>Local matches use the original name, ID, portrait and colors. Zero lines means the chapter lists the character without dialogue.</p>
+      ${updates.length ? `<ol>${ordered.map(u=>`<li>${esc(u.title || u.id)} · ${u.count} lines</li>`).join("")}</ol>` :
+        "<p>No matching chapter entries. Only the library will change.</p>"}`;
+  }
+
+  function reviewConversion(source, chapters) {
+    const choices = library.characters.filter(p => p !== source).sort((a,b) => a.name.localeCompare(b.name));
+    say("The destination keeps its default skin. Every appearance moves separately with its portrait, colors and display name.");
+    let plan;
+    form(`<h3>Convert ${esc(source.name)} to skin</h3>
+      <label>Destination character<select name="destination" required>
+        <option value="">Choose a character…</option>
+        ${choices.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("")}
+      </select></label>
+      <label>New name for the source’s default skin<input name="skinName" required maxlength="100" value="${esc(source.name)}"></label>
+      <div id="cast-impact" aria-live="polite"></div>
+      <label class="cast-toggle"><input type="checkbox" name="confirm" required disabled>Move all skins, update the listed chapters and remove ${esc(source.name)} as a separate character</label>`,
+      "Convert & update chapters", async ({destination, confirm}) => {
+        if (!confirm || !plan || plan.kept.id !== destination) return;
+        say("Saving library and chapter changes together…");
+        await adapter.saveLibrary(plan.next, plan.updates);
+        library = plan.next;
+        query = plan.kept.name;
+        browse("Moved " + source.name + " to " + query + ". Updated " + plan.updates.length + " chapters.");
+      });
+    const destination = $('select[name="destination"]');
+    const skinName = $('input[name="skinName"]');
+    const confirm = $('input[name="confirm"]');
+    const submit = $('button[type="submit"]');
+    const impact = $("#cast-impact");
+    const refresh = () => {
+      confirm.checked = false;
+      confirm.disabled = submit.disabled = true;
+      plan = null;
+      impact.replaceChildren();
+      if (!destination.value) return;
+      try {
+        plan = planConversion(library, source.id, destination.value, chapters, skinName.value);
+        const {kept, converted, updates} = plan;
+        impact.innerHTML = `<div class="cast-cards"><article><small class="cast-default">${esc(kept.name)} · Unchanged default</small>
+          ${preview(kept, defaultSkin(kept))}</article>
+          ${converted.map(s => `<article><small class="cast-default">New skin</small>${preview(kept, s)}</article>`).join("")}</div>
+          ${chapterImpact(updates, "Dialogue IDs and chapter text stay unchanged.")}`;
+        confirm.disabled = false;
+      } catch (error) {
+        impact.textContent = error.message;
+      }
+    };
+    destination.onchange = skinName.oninput = refresh;
+    confirm.onchange = () => { submit.disabled = !plan || !confirm.checked; };
+    refresh();
+    destination.focus();
+  }
+
+  function reviewMerge(chapters) {
+    const choices = selectedEntries();
+    const label = ({person, skin}) => esc(person.name + " · " + skin.name);
+    const key = i => skinKey(choices[i].person, choices[i].skin);
+    say("Pick the default appearance to keep. All other checked entries will use it, including older chapter records.");
+    let plan;
+    form(`<h3>Keep this character & skin</h3>
+      ${choices.map((entry,i)=>`<label class="cast-choice"><input type="radio" name="keep" value="${i}" ${i===0?"checked":""}>
+        <div><b>${label(entry)}</b>${preview(entry.person,entry.skin)}</div></label>`).join("")}
+      <div id="cast-impact" aria-live="polite"></div>
+      <label class="cast-toggle"><input type="checkbox" name="confirm" required>Apply to all listed chapters and remove the selected duplicates</label>`,
+      "Merge & update chapters", async ({keep,confirm}) => {
+        if (!confirm || !plan || plan.kept.defaultSkinId !== choices[keep].skin.id || plan.kept.id !== choices[keep].person.id) return;
+        say("Saving library and chapter changes together…");
+        await adapter.saveLibrary(plan.next, plan.updates);
+        library = plan.next;
+        query = plan.kept.name;
+        merging = false;
+        selected.clear();
+        browse("Merged into " + query + ". Updated " + plan.updates.length + " chapters.");
+      });
+    const refresh = () => {
+      const index = $('input[name="keep"]:checked').value;
+      $('input[name="confirm"]').checked = false;
+      const submit = $('button[type="submit"]');
+      submit.disabled = true;
+      plan = null;
+      try {
+        plan = planMerge(library, selected, key(index), chapters);
+        const sum = field => plan.updates.reduce((n,u)=>n+u[field],0);
+        const retired = new Set(choices.map(c=>c.person.id)).size - 1;
+        const moved = plan.moved.map(x=>esc(x.p.name+" · "+x.s.name));
+        $("#cast-impact").innerHTML = chapterImpact(plan.updates, `${retired} duplicate character(s) removed.
+          ${sum("removed")} duplicate chapter entries consolidated. ${sum("renamed")} dialogue markers reassigned. Dialogue text and name overrides stay intact.`)
+          + (moved.length ? `<p>Kept separately on ${esc(plan.kept.name)} · ${moved.join(", ")}</p>` : "");
+        submit.disabled = false;
+      } catch (error) {
+        $("#cast-impact").textContent = error.message;
+      }
+    };
+    $("form").onchange = event => { if (event.target.name === "keep") refresh(); };
+    refresh();
   }
 
   function form(html, label, submit) {
@@ -210,7 +270,7 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
       event.preventDefault();
       const values = Object.fromEntries(new FormData(event.target));
       for (const key in values) values[key] = values[key].trim();
-      const controls = [...modal.querySelectorAll("button")];
+      const controls = [...modal.querySelectorAll("button:enabled,input:enabled,select:enabled")];
       controls.forEach(b => b.disabled = true);
       modal.oncancel = e => e.preventDefault();
       try { await submit(values); }

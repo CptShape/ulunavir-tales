@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {changeLibrary,defaultSkin,resolveRecord} from "../src/character-library.js";
-import {checkMergeSnapshot,planMerge,skinKey} from "../src/library-merge.js";
+import {checkMergeSnapshot,planConversion,planMerge,skinKey} from "../src/library-merge.js";
 
 const first = {id:"s1",name:"Default",dialogId:"a",mainColor:"#101010",secondaryColor:"#202020",portraitUrl:"one"};
 const other = {...first,id:"s2",dialogId:"aldric",portraitUrl:"two"};
@@ -84,4 +84,55 @@ test("default survives editing and additional skins, can be reassigned explicitl
   const duplicates = planMerge(set,new Set([skinKey(b,special),skinKey(b,other)]),skinKey(b,special),[]);
   assert.equal(duplicates.kept.skins.length,1);
   assert.equal(duplicates.next.characters.length,3);
+});
+
+test("conversion preserves every look, local aliases, text, and target default", () => {
+  const snapshot = structuredClone(library);
+  const chapter = {id:"dual", body:"[dialog:a] Now\n[dialog:past: ???] Before\n[dialog:armour] Knight",
+    characters:[linked(a,first), {...linked(b,other),dialogId:"past"}, record(b,special), record(c,third)]};
+  const unrelated = {id:"other", characters:[record(a,first), {...record(b,other),displayName:"Unknown"}]};
+  const plan = planConversion(library,b.id,a.id,[chapter,unrelated]);
+  assert.deepEqual(library,snapshot);
+  assert.equal(plan.next.revision,5);
+  assert.deepEqual(plan.next.characters,[plan.kept,c]);
+  assert.equal(defaultSkin(plan.kept),first);
+  assert.deepEqual(plan.converted.map(s=>s.name),["Aldric Vorn","Knight"]);
+  assert.deepEqual(plan.converted.map(s=>s.displayName),["Aldric Vorn","Knight"]);
+  assert.equal(plan.updates.length,1);
+  const [change]=plan.updates;
+  assert.deepEqual([change.local,change.linked,change.count,change.removed,change.renamed],[1,1,2,0,0]);
+  assert.deepEqual(change.patch,{characters:[
+    linked(a,first),{...linked(b,other),dialogId:"past",libraryCharacterId:a.id},
+    {...linked(b,special),libraryCharacterId:a.id}, record(c,third)
+  ]});
+  assert.throws(()=>checkMergeSnapshot(change,{...chapter,body:"Changed"}),/Chapter changed/);
+});
+
+test("conversion supports renaming, ID collisions and a non-first default", () => {
+  const source = {...b,defaultSkinId:special.id};
+  const target = {...a,skins:[{...first,id:special.id,name:"Current"}]};
+  const plan = planConversion({revision:1,characters:[source,target]},source.id,target.id,
+    [{id:"one",characters:[linked(source,special),linked(source,other)]}],"Current");
+  assert.equal(defaultSkin(plan.kept),target.skins[0]);
+  const [added,extra]=plan.converted;
+  assert.equal(added.name,"Current (2)");
+  assert.notEqual(added.id,special.id);
+  assert.equal(added.displayName,"Knight");
+  assert.equal(extra.name,"Default");
+  assert.deepEqual(plan.updates[0].patch.characters.map(r=>r.librarySkinId),[added.id,extra.id]);
+});
+
+test("conversion matches historical appearances and blocks ambiguous local assignments", () => {
+  const renamed = changeLibrary(library,a.id,"New name",{...first,portraitUrl:"new"});
+  const chapter = {id:"old",title:"Old",characters:[record(a,first)]};
+  const plan=planConversion(renamed,a.id,b.id,[chapter]);
+  assert.equal(plan.updates[0].patch.characters[0].portraitUrl,"new");
+  assert.equal(plan.converted[0].displayName,"New name");
+  const copy={...c,skins:[{...first,id:"other",displayName:a.name}]};
+  const ambiguous={...library,characters:[a,b,copy]};
+  assert.throws(()=>planConversion(ambiguous,a.id,b.id,[chapter]),/Two skins/);
+  assert.equal(planConversion(ambiguous,a.id,b.id,[{...chapter,characters:[linked(a,first)]}]).updates.length,1);
+  assert.throws(()=>planConversion(library,a.id,a.id,[]));
+  assert.throws(()=>planConversion(library,b.id,"missing",[]));
+  assert.throws(()=>planConversion(library,b.id,a.id,[],"  "));
 });

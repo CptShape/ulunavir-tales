@@ -1,4 +1,4 @@
-import { appearanceHistory, appearanceKey, resolveRecord } from "./character-library.js";
+import { appearanceHistory, appearanceKey, defaultSkin, resolveRecord } from "./character-library.js";
 
 export const skinKey = (person, skin) => JSON.stringify([person.id, skin.id]);
 
@@ -7,6 +7,20 @@ function distinctName(name, used) {
   for (let n = 2; used.has(candidate.toLowerCase()); n++) candidate = name + " (" + n + ")";
   used.add(candidate.toLowerCase());
   return candidate;
+}
+
+function legacyLinks(library, links) {
+  const fingerprints = new Map();
+  for (const person of library.characters) {
+    for (const skin of person.skins) {
+      const id = links.get(skinKey(person, skin));
+      for (const fp of appearanceHistory(person, skin)) {
+        if (!fingerprints.has(fp)) fingerprints.set(fp, id);
+        else if (fingerprints.get(fp) !== id) fingerprints.set(fp, null);
+      }
+    }
+  }
+  return fingerprints;
 }
 
 // Selected appearances collapse into one. Unchecked skins on retired people stay distinct.
@@ -21,12 +35,7 @@ export function mergeIdentities(library, selection, keep) {
   const moved = [];
   const names = new Set([keptSkin.name.toLowerCase()]);
   const links = new Map();
-  const fingerprints = new Map();
   for (const {p,s,key} of all) {
-    for (const fp of appearanceHistory(p,s)) {
-      if (!fingerprints.has(fp)) fingerprints.set(fp,new Set());
-      fingerprints.get(fp).add(key);
-    }
     if (selection.has(key)) {
       links.set(key, keptSkin.id);
     } else if (p.id === kept.id) {
@@ -43,12 +52,8 @@ export function mergeIdentities(library, selection, keep) {
     links.set(key, s.id);
   }
   const next = {...library, revision:library.revision+1, characters:[...library.characters.filter(p => !owners.has(p.id)),kept]};
-  const legacy = new Map();
-  for (const [fp, sources] of fingerprints) {
-    const targets = new Set([...sources].map(key => links.get(key)));
-    if (targets.size === 1 && !targets.has(undefined)) legacy.set(fp, [...targets][0]);
-    else if ([...sources].some(key => links.has(key))) throw new Error("Two skins share a legacy appearance. Include both duplicates or separate their settings first.");
-  }
+  const legacy = legacyLinks(library, links);
+  if ([...legacy.values()].includes(null)) throw new Error("Two skins share a legacy appearance. Include both duplicates or separate their settings first.");
   return {next,kept,moved,links,legacy};
 }
 
@@ -80,6 +85,7 @@ function planChapter(chapter, merge) {
     const id = direct
       ? merge.links.get(JSON.stringify([record.libraryCharacterId,record.librarySkinId]))
       : merge.legacy.get(appearanceKey(record));
+    if (id === null) throw new Error("Two skins match a local appearance in " + chapter.title + ". Link it to the correct skin first.");
     if (!id) return record;
     if (direct) linked++; else local++;
     const alias = record.dialogId || record.name;
@@ -123,16 +129,49 @@ function planChapter(chapter, merge) {
     before,body,arcId:chapter.arcId,renderMode:chapter.renderMode,patch};
 }
 
-export function planMerge(library, selection, keep, chapters) {
-  const merge = mergeIdentities(library,selection,keep);
+function planUpdates(merge, chapters) {
   const updates = chapters.map(c => planChapter(c,merge)).filter(Boolean);
   if (updates.length > 499) throw new Error("Too many chapters for a single operation. No changes made.");
-  return {next:merge.next,kept:merge.kept,moved:merge.moved,updates};
+  return updates;
+}
+
+export function planMerge(library, selection, keep, chapters) {
+  const merge = mergeIdentities(library,selection,keep);
+  return {next:merge.next,kept:merge.kept,moved:merge.moved,updates:planUpdates(merge,chapters)};
+}
+
+// Move each appearance separately. The target default is never a replacement,
+// so even chapters with both people keep all aliases and dialogue markers.
+export function planConversion(library, sourceId, targetId, chapters, skinName) {
+  const source = library.characters.find(p => p.id === sourceId);
+  const target = library.characters.find(p => p.id === targetId);
+  if (!source || !target || source === target || !source.skins.length || !target.skins.length) {
+    throw new Error("Choose two different characters with existing skins.");
+  }
+  const primary = defaultSkin(source);
+  const name = (skinName ?? source.name).trim();
+  if (!name || name.length > 100) throw new Error("Enter a skin name of up to 100 characters.");
+  const names = new Set(target.skins.map(s => s.name.toLowerCase()));
+  const ids = new Set(target.skins.map(s => s.id));
+  const links = new Map();
+  const converted = [primary, ...source.skins.filter(s => s !== primary)].map(s => {
+    let id = s.id;
+    for (let n = 2; ids.has(id); n++) id = s.id.slice(0, 90) + "-" + n;
+    ids.add(id);
+    links.set(skinKey(source, s), id);
+    return {...s, id, name:distinctName(s === primary ? name : s.name, names),
+      displayName:s.displayName || source.name, legacyKeys:appearanceHistory(source, s)};
+  });
+  const kept = {...target, defaultSkinId:defaultSkin(target).id, skins:[...target.skins, ...converted]};
+  const next = {...library, revision:library.revision + 1,
+    characters:library.characters.filter(p => p !== source).map(p => p === target ? kept : p)};
+  const updates = planUpdates({next, kept, links, legacy:legacyLinks(library, links)}, chapters);
+  return {next, kept, converted, updates};
 }
 
 export function checkMergeSnapshot(change, current) {
   if (!current || current.arcId !== change.arcId || current.renderMode !== change.renderMode
       || (current.body ?? "") !== change.body || !sameData(current.characters ?? [], change.before)) {
-    throw new Error("Chapter changed: " + change.title + ". Review again. Nothing was merged.");
+    throw new Error("Chapter changed: " + change.title + ". Review again. No changes were saved.");
   }
 }
