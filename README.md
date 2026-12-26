@@ -21,7 +21,9 @@ Ulunavir Tales is a static single-page app designed for GitHub Pages, with a cle
 
 ## Character library filters
 
-Choose a story in **Character library**, then select an arc or leave **All arcs** selected. Search works within these results. Each matching character shows its used skins first, with counts of distinct chapters listing each skin. **Chapter only** shows local appearances without a unique library match. The filters affect browsing only. Confirmed library changes still apply across stories.
+Choose a story in **Character library**, then select an arc or leave **All arcs** selected. Search works within these results. Each matching character shows its used skins first, with counts of distinct chapters listing each skin. The filters affect browsing only. Confirmed library changes still apply across stories.
+
+All registered speakers link to the public library, including in draft chapters. Adding or importing characters reuses matching appearances. Administrators can create missing characters or alternate skins in the same save. Chapter dialogue IDs remain independent. Use **Switch skin** to change the link and **Edit skin** in the library to change a shared appearance everywhere.
 
 ## Temporary NPC dialogue
 

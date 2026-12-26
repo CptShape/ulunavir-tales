@@ -36,11 +36,10 @@ test("story and arc filters count distinct chapters for each linked or historica
   const all=filterCast(renamed,arcs,"");
   assert.deepEqual([...all.people.get("ao").get("past")],["1","2"]);
   assert.deepEqual([...all.people.get("ao").get("present")],["1"]);
-  assert.equal(all.local.length,1);
-  assert.deepEqual([...all.local[0].chapters],["1","2"]);
+  assert.equal(all.people.size,1);
   const second=filterCast(renamed,arcs,"ii");
   assert.deepEqual([...second.people.get("ao").keys()],["past"]);
-  assert.deepEqual([...second.local[0].chapters],["2"]);
+  assert.equal(second.people.size,1);
   assert.deepEqual([...filterCast(library,castArcs(story,true),"ii").people.get("ao").keys()],["past","present"]);
 });
 
@@ -51,5 +50,4 @@ test("ambiguous copies and stale links cannot create a false global match",()=>{
   arc[0].chapters[0].characters=[{...legacy,libraryCharacterId:"retired",librarySkinId:"present"}];
   const result=filterCast(library,arc,"");
   assert.equal(result.people.size,0);
-  assert.equal(result.local.length,1);
 });

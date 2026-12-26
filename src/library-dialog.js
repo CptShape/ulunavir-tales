@@ -174,19 +174,8 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
         list.append(section);
       }
       const total = list.childElementCount;
-      const copies = !merging && cast ? cast.local.filter(({record}) =>
-        [record.displayName,record.dialogId].join(" ").toLowerCase().includes(needle)) : [];
       count.textContent = total + (total === 1 ? " library character" : " library characters")
-        + (copies.length ? " · " + copies.length + (copies.length === 1 ? " chapter-only entry" : " chapter-only entries") : "")
         + (cast && canManage ? " · Filters only change this list. Library edits apply across stories." : "");
-      if (copies.length) {
-        const section = document.createElement("section");
-        section.innerHTML = `<h3>Chapter only</h3>
-          <small>These appearances have no unique library match. They are shown here for reference.</small>
-          <div class="cast-cards">${copies.map(({record,chapters}) =>
-            `<article>${preview({}, {...record,name:record.displayName,displayName:countLabel(chapters.size)})}</article>`).join("")}</div>`;
-        list.append(section);
-      }
       if (!list.childElementCount) list.textContent = "No matching characters.";
     };
     if (admin && !merging) $('[data-cast="new"]').onclick = () => edit();
@@ -272,8 +261,8 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
     const sum = field => updates.reduce((n,u)=>n+u[field],0);
     const ordered = [...updates].sort((a,b) => b.count - a.count);
     return `<h3>${updates.length} chapters · ${sum("count")} dialogue lines</h3>
-      <p>${sum("local")} local and ${sum("linked")} linked entries. ${details}</p>
-      <p>${localInfo} Zero lines means the chapter lists the character without dialogue.</p>
+      <p>${sum("linked")} linked entries. ${details}</p>
+      <p>${sum("local") ? sum("local") + " legacy entries. " + localInfo + " " : ""}Zero lines means the chapter lists the character without dialogue.</p>
       ${updates.length ? `<ol>${ordered.map(u=>`<li>${esc(u.title || u.id)} · ${u.count} lines</li>`).join("")}</ol>` :
         "<p>No matching chapter entries. Only the library will change.</p>"}`;
   }
@@ -471,7 +460,7 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
   }
 
   function edit(person,skin,editingPerson = false) {
-    say(skin ? "Editing this skin updates linked chapters. Unlinked chapter copies stay local until linked or merged." :
+    say(skin ? "Editing this skin updates all chapters that use it." :
       "The character and skin will be public. Leave display name blank to show the character name.");
     const sample = skin ?? person?.skins[0];
     const input = (label, key, value = "", attrs = "") =>

@@ -13,6 +13,8 @@ import {
   where,
 } from "firebase/firestore";
 
+import { registerCast } from "./library-registration.js";
+import { isAdminEmail } from "../shared/permissions.js";
 import { checkMergeSnapshot } from "./library-merge.js";
 import { libraryLink, newLibrary, resolveRecord } from "./character-library.js";
 
@@ -368,11 +370,24 @@ function ensureLocalArcMigration(state, arcId) {
   return changed;
 }
 
+function registerLocalCast(state, chapters) {
+  if (!chapters.some(c => c.characters?.length)) return chapters;
+  const plan = registerCast(state.characterLibrary ?? newLibrary(), chapters, makeId);
+  state.characterLibrary = plan.library;
+  return plan.chapters;
+}
+
 function createLocalAdapter() {
   return {
     mode: "local",
     async getLibrary() {
-      return loadLocalState().characterLibrary ?? newLibrary();
+      const state = loadLocalState();
+      const old = Object.values(state.chapters).filter(c => c.characters?.some(r => !r.libraryCharacterId));
+      if (old.length) {
+        for (const chapter of registerLocalCast(state, old)) state.chapters[chapter.id] = chapter;
+        saveLocalState(state);
+      }
+      return state.characterLibrary ?? newLibrary();
     },
     async listMergeChapters() {
       return Object.values(loadLocalState().chapters);
@@ -716,7 +731,8 @@ function createLocalAdapter() {
       const arc = state.arcs[arcId];
       if (!arc || (expectedStoryId && arc.storyId !== expectedStoryId)) throw new Error("Arc not found.");
       const now = new Date().toISOString();
-      const { chapters, arcPatch } = prepareChapterCreation(arc, entries, now);
+      const { chapters:created, arcPatch } = prepareChapterCreation(arc, entries, now);
+      const chapters = registerLocalCast(state, created);
       if (chapters.length) {
         for (const chapter of chapters) state.chapters[chapter.id] = chapter;
         Object.assign(arc, arcPatch);
@@ -731,9 +747,10 @@ function createLocalAdapter() {
         throw new Error("Chapter not found.");
       }
 
+      const [linked] = registerLocalCast(state, [patch]);
       state.chapters[chapterId] = {
         ...state.chapters[chapterId],
-        ...patch,
+        ...linked,
         updatedAt: new Date().toISOString(),
       };
 
@@ -1116,6 +1133,21 @@ async function touchUserProfile(db, user) {
 function createFirebaseAdapter(authClient) {
   const db = authClient.db;
 
+  async function registerChapterCast(tx, chapters) {
+    if (!chapters.some(c => c.characters?.length)) return chapters;
+    const ref = doc(db, "characterLibraries", "global");
+    const current = (await tx.get(ref)).data() ?? newLibrary();
+    const plan = registerCast(current, chapters, makeId);
+    if (plan.added) {
+      const user = authClient.auth?.currentUser;
+      if (!user?.emailVerified || !isAdminEmail(user.email)) {
+        throw new Error("Only a site administrator can add new library appearances. Choose existing skins or use NPC dialogue.");
+      }
+      tx.set(ref, plan.library);
+    }
+    return plan.chapters;
+  }
+
   return {
     mode: "firebase",
     async getLibrary() {
@@ -1469,7 +1501,8 @@ function createFirebaseAdapter(authClient) {
         const arc = applyDocId(await transaction.get(arcRef));
         if (!arc || (expectedStoryId && arc.storyId !== expectedStoryId)) throw new Error("Arc not found.");
         const now = new Date().toISOString();
-        const { chapters, arcPatch } = prepareChapterCreation(arc, entries, now);
+        const { chapters:created, arcPatch } = prepareChapterCreation(arc, entries, now);
+        const chapters = await registerChapterCast(transaction, created);
         if (chapters.length) {
           for (const chapter of chapters) transaction.set(doc(db, "chapters", chapter.id), chapter);
           transaction.update(arcRef, arcPatch);
@@ -1481,10 +1514,14 @@ function createFirebaseAdapter(authClient) {
     async updateChapter(chapterId, patch) {
       const chapterRef = doc(db, "chapters", chapterId);
       const now = new Date().toISOString();
-      await updateDoc(chapterRef, {
-        ...patch,
-        updatedAt: now,
-      });
+      if (patch.characters?.length) {
+        await runTransaction(db, async tx => {
+          const [linked] = await registerChapterCast(tx, [patch]);
+          tx.update(chapterRef, {...linked, updatedAt: now});
+        });
+      } else {
+        await updateDoc(chapterRef, {...patch, updatedAt: now});
+      }
 
       const chapterSnapshot = await getDoc(chapterRef);
       const chapter = applyDocId(chapterSnapshot);

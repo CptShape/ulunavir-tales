@@ -21,7 +21,6 @@ export function castArcs(story, editable) {
 
 export function filterCast(library, arcs, arcId) {
   const people = new Map();
-  const local = new Map();
   const history = new Map();
   const ids = new Map();
   for (const person of library.characters) {
@@ -40,15 +39,7 @@ export function filterCast(library, arcs, arcId) {
         const key = appearanceKey(record);
         const linked = record.libraryCharacterId || record.librarySkinId;
         const [person, skin] = linked ? [record.libraryCharacterId,record.librarySkinId] : history.get(key) ?? [];
-        if (!ids.get(person)?.has(skin)) {
-          if (!local.has(key)) {
-            const displayName = record.displayName || record.name || record.dialogId || "Unknown";
-            const dialogId = record.dialogId || record.name || "";
-            local.set(key, {record:{...record, displayName, dialogId}, chapters:new Set()});
-          }
-          local.get(key).chapters.add(chapter.id);
-          continue;
-        }
+        if (!ids.get(person)?.has(skin)) continue;
         if (!people.has(person)) people.set(person, new Map());
         const skins = people.get(person);
         if (!skins.has(skin)) skins.set(skin, new Set());
@@ -56,5 +47,5 @@ export function filterCast(library, arcs, arcId) {
       }
     }
   }
-  return {people, local:[...local.values()].sort((a,b) => a.record.displayName.localeCompare(b.record.displayName))};
+  return {people};
 }

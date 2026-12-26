@@ -3253,6 +3253,7 @@ function renderPhaseHeader(phase, owner, browserView = false, arcId = "") {
 }
 
 function renderCharacterPanel(chapter) {
+  const canRegister = isAdmin() || state.adapter.mode === "local";
   const characters = chapter.characters ?? [];
   const markdownMode = getChapterRenderMode(chapter) === "markdown";
   return `
@@ -3260,7 +3261,7 @@ function renderCharacterPanel(chapter) {
       <div class="section-header">
         <div>
           <h3>Characters</h3>
-          <p class="muted">Use a shared skin or create a local speaker. Each appearance has its own dialogue ID.</p>
+          <p class="muted">Characters use the shared library. Use NPC dialogue for a temporary speaker.</p>
         </div>
         <div class="card-actions">
           ${markdownMode ? `<button class="ghost-button" type="button" data-action="character-library" data-chapter-id="${escapeHtml(chapter.id)}">Add from library</button>
@@ -3275,7 +3276,7 @@ function renderCharacterPanel(chapter) {
         <div class="stack">
           <label for="character-import-input">Paste exported characters</label>
           <textarea id="character-import-input" rows="6" placeholder="Paste the character export from your clipboard here."></textarea>
-          <p class="muted">Matching Dialogue IDs update existing characters. Other characters are kept.</p>
+          <p class="muted">Matching dialogue IDs update this chapter. ${canRegister ? "New appearances are added to the public library." : "Imports must match existing library skins."}</p>
           <div class="card-actions">
             <button class="ghost-button" type="button" data-action="import-characters" data-chapter-id="${chapter.id}">Import characters</button>
             <button class="small-button" type="button" data-action="cancel-character-import">Cancel</button>
@@ -3283,6 +3284,7 @@ function renderCharacterPanel(chapter) {
         </div>
       </div>
       ${markdownMode ? `
+        ${canRegister ? `<p class="muted">New characters and alternate looks are saved to the public library, even in drafts. Edit a skin in the library to update it everywhere.</p>
         <div class="character-form">
           <input id="character-record-id-input" type="hidden" value="" />
           <input id="character-display-name-input" placeholder="Display name, for example Julius Vane" />
@@ -3304,7 +3306,7 @@ function renderCharacterPanel(chapter) {
             <button id="save-character-button" class="ghost-button" data-action="add-character" data-chapter-id="${chapter.id}">Add character</button>
             <button id="cancel-character-edit-button" class="small-button" data-action="cancel-character-edit" type="button" hidden>Cancel</button>
           </div>
-        </div>
+        </div>` : ""}
         <div class="notice character-syntax"><span class="mono">Use [dialog: jv] Hello or [dialog: jv: ???] Hello. For a temporary speaker, use [npc: Guard] Halt!</span></div>
       ` : '<div class="notice">Character dialogue blocks are available in Markdown Mode only.</div>'}
       <div class="character-list">
@@ -3336,7 +3338,7 @@ function renderCharacterPanel(chapter) {
                   <button class="small-button" data-action="insert-dialog-marker" data-character-id="${escapeHtml(dialogId)}">Insert dialog</button>
                   <button class="small-button" data-action="copy-dialog-marker" data-character-id="${escapeHtml(dialogId)}">Copy</button>
                   <button class="small-button" type="button" data-action="character-library" data-character-record-id="${escapeHtml(character.id)}" data-chapter-id="${escapeHtml(chapter.id)}">${character.librarySkinId ? "Switch skin" : "Link to library"}</button>
-                  <button class="small-button" data-action="edit-character" data-character-record-id="${character.id}" data-character-dialog-id="${escapeHtml(dialogId)}" data-character-display-name="${escapeHtml(displayName)}" data-character-portrait-url="${escapeHtml(character.portraitUrl ?? "")}" data-character-main-color="${mainColor}" data-character-secondary-color="${secondaryColor}">${character.librarySkinId ? "Edit as local copy" : "Edit"}</button>
+                  ${canRegister ? `<button class="small-button" data-action="edit-character" data-character-record-id="${character.id}" data-character-dialog-id="${escapeHtml(dialogId)}" data-character-display-name="${escapeHtml(displayName)}" data-character-portrait-url="${escapeHtml(character.portraitUrl ?? "")}" data-character-main-color="${mainColor}" data-character-secondary-color="${secondaryColor}">Edit appearance</button>` : ""}
                   <button class="small-button danger-icon" title="Delete character" aria-label="Delete character" data-action="delete-character" data-chapter-id="${chapter.id}" data-character-id="${character.id}">🗑</button>
                 </div>
               ` : ""}
@@ -5219,8 +5221,7 @@ document.addEventListener("click", async (event) => {
     if (portraitInput) portraitInput.value = actionTarget.dataset.characterPortraitUrl ?? "";
     mainColorInput.value = normalizeCharacterColor(actionTarget.dataset.characterMainColor, "#8f5f35");
     secondaryColorInput.value = normalizeCharacterColor(actionTarget.dataset.characterSecondaryColor, "#d7b56d");
-    if (saveButton) saveButton.textContent = state.editorCharacters.find(c => c.id === recordInput.value)?.librarySkinId
-      ? "Save & unlink from library" : "Save character";
+    if (saveButton) saveButton.textContent = "Save & link appearance";
     if (cancelButton) cancelButton.hidden = false;
     displayNameInput.focus();
     document.querySelector(".character-panel")?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -5308,10 +5309,13 @@ document.addEventListener("click", async (event) => {
       }
     }
 
+    const unchangedLook = existing && existing.displayName === displayName && existing.portraitUrl === portraitUrl
+      && existing.mainColor.toLowerCase() === mainColor.toLowerCase()
+      && existing.secondaryColor.toLowerCase() === secondaryColor.toLowerCase();
     const characters = existing
       ? (chapter.characters ?? []).map((character) => (
         character.id === existing.id
-          ? { id: character.id, dialogId, displayName, portraitUrl, mainColor, secondaryColor }
+          ? { ...(unchangedLook ? libraryLink(existing) : {}), id: character.id, dialogId, displayName, portraitUrl, mainColor, secondaryColor }
           : character
       ))
       : [...(chapter.characters ?? []), {
@@ -5323,8 +5327,12 @@ document.addEventListener("click", async (event) => {
         secondaryColor,
       }];
 
-    state.editorCharacters = characters;
-    await state.adapter.updateChapter(chapter.id, await getChapterEditorPatch(chapter, { characters }));
+    try {
+      await state.adapter.updateChapter(chapter.id, await getChapterEditorPatch(chapter, { characters }));
+    } catch (error) {
+      document.querySelector(".character-syntax").textContent = error.message;
+      return;
+    }
     state.saveStatus = existing
       ? `${displayName}'s character settings and dialogue references were updated.`
       : `${displayName} was added with the dialogue ID ${dialogId}.`;
