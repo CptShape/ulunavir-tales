@@ -1,0 +1,63 @@
+.has-picture-gallery .chapter-folio .folio-ornament { display: none; }
+.edition-shell .has-picture-gallery .chapter-folio { padding: 0; }
+.has-picture-gallery .chapter-folio .folio-prose { max-width: none; width: 100%; }
+.picture-gallery {
+  color: #faedd4;
+  background: #100e10;
+  font: 500 14px/1.2 system-ui, sans-serif;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  isolation: isolate;
+}
+.picture-stage {
+  position: relative;
+  min-height: 0;
+  aspect-ratio: 2 / 1;
+  max-height: 70dvh;
+  width: 100%;
+}
+.picture-gallery .picture-stage img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  max-height: none;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  object-fit: contain;
+  cursor: zoom-in;
+  touch-action: pan-y pinch-zoom;
+  user-select: none;
+}
+.picture-rail {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  padding: 6px 0 max(6px, env(safe-area-inset-bottom));
+  border-top: 1px solid #dec19530;
+}
+.picture-rail output { min-width: 5ch; text-align: center; font-variant-numeric: tabular-nums; }
+.picture-gallery button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid #dfbe8640;
+  color: #ffdda2;
+  background: #302721;
+  border-radius: 50%;
+  min-width: 44px;
+  height: 44px;
+  font: 400 28px/1 system-ui, sans-serif;
+  cursor: pointer;
+}
+.picture-gallery button:hover { background: #523e30; }
+.picture-gallery button:disabled { opacity: .35; cursor: default; }
+.picture-gallery .picture-expand { position: absolute; right: max(8px, env(safe-area-inset-right)); font-size: 22px; }
+.picture-gallery .picture-retry { position: absolute; inset: 0; margin: auto; font-size: 14px; width: 9em; border-radius: 2em; }
+.picture-gallery .picture-retry[hidden] { display: none; }
+.picture-overlay .picture-gallery { height: 100%; }
+.picture-overlay .picture-stage { aspect-ratio: auto; max-height: none; }
+.picture-overlay .picture-stage img { cursor: pointer; }

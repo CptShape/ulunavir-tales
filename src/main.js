@@ -1,4 +1,6 @@
 import { createDataAdapter } from "./data.js";
+import { isPictureGallery, mountPictureGallery } from "./picture-gallery.js";
+import "./picture-gallery.css";
 import { closeReaderViews, initializeChapterImages, isAnimatedAssetUrl, openCinematicReader, takeCinematicChapter } from "./reader-view.js";
 import { MAX_CHAPTER_FILES, MAX_CHAPTER_FILE_BYTES, parseChapterFile } from "./chapter-import.js";
 import { getRuntimeConfig, initializeFirebase } from "./firebase.js";
@@ -6,6 +8,7 @@ import { isAdminEmail } from "../shared/permissions.js";
 
 const appRoot = document.querySelector("#app");
 let disconnectReaderProgress;
+let pictureGallery;
 let editorAssetObserver;
 
 const AUDIO_CHANNEL_CONFIG = {
@@ -2392,6 +2395,8 @@ function renderQuickTools(content = "") {
 }
 
 function layout(content, activeTab, quickToolsContent = "", keepCinematicFullscreen = false) {
+  pictureGallery?.dispose();
+  pictureGallery = undefined;
   closeReaderViews(keepCinematicFullscreen);
   editorAssetObserver?.disconnect();
   disconnectReaderProgress?.();
@@ -3756,18 +3761,19 @@ function renderChapterPager(storyId, arcId, previousChapter, nextChapter, browse
 }
 
 function renderChapterReader({ story, arc, chapter, editable, readableChapters, chapterIndex, soundtrackQueue }) {
+  const gallery = isPictureGallery(chapter);
   const arcUrl = `#/stories/${story.id}/arcs/${arc.id}`;
   const chapterUrl = `${arcUrl}/chapters/${chapter.id}`;
   const title = escapeHtml(chapter.title || "Untitled chapter");
   const assets = chapter.assets ?? [];
   const renderMode = getChapterRenderMode(chapter);
   const { words } = getChapterTextStats(chapter.body, renderMode);
-  const readingTime = Math.ceil(words / 220);
+  const readingTime = gallery ? 0 : Math.ceil(words / 220);
   const activePhase = arc.phases?.find((phase) => phase.chapters?.some((entry) => entry.id === chapter.id));
   const arcTitle = escapeHtml(arc.title || "Untitled arc");
   const cinematicButton = `
     <button class="primary-button cinematic-launch" type="button" data-action="open-cinematic-mode">
-      <span class="cinematic-icon" aria-hidden="true"></span> Cinematic Mode
+      <span class="cinematic-icon" aria-hidden="true"></span> ${gallery ? "Open gallery" : "Cinematic Mode"}
     </button>
   `;
   const chapterList = readableChapters.map((entry, index) => `
@@ -3838,7 +3844,7 @@ function renderChapterReader({ story, arc, chapter, editable, readableChapters, 
             <a class="folio-arc-link" href="${arcUrl}?view=browser">All chapters</a>
             ${renderNeighbor(readableChapters[chapterIndex + 1], "next")}
           </nav>
-          ${assets.length ? `<section class="panel stack reader-assets"><h2>Referenced images</h2><div class="asset-list">${assets.map((asset, index) => renderAssetItem(asset, index)).join("")}</div></section>` : ""}
+          ${!gallery && assets.length ? `<section class="panel stack reader-assets"><h2>Referenced images</h2><div class="asset-list">${assets.map((asset, index) => renderAssetItem(asset, index)).join("")}</div></section>` : ""}
           ${renderChapterEngagementPanel(chapter, editable)}
         </div>
       </div>
@@ -3854,6 +3860,7 @@ function initializeReaderProgress() {
   const desktop = window.matchMedia("(min-width: 960px)");
   const syncContents = () => { contents.open = desktop.matches; };
   const updateProgress = () => {
+    if (pictureGallery) return;
     const rect = folio.getBoundingClientRect();
     const viewport = document.documentElement.clientHeight;
     const travel = Math.max(1, rect.height - viewport * 0.65);
@@ -3907,6 +3914,7 @@ async function renderChapterPage(storyId, arcId, chapterId) {
     renderChapterEditor(story, arc, chapter, readableChapters, chapterIndex, soundtrackQueue);
   } else {
     layout(renderChapterReader({ story, arc, chapter, editable, readableChapters, chapterIndex, soundtrackQueue }), "browser", "", resumeCinematic);
+    if (isPictureGallery(chapter)) pictureGallery = mountPictureGallery(appRoot, playSoundtrackById);
     initializeReaderProgress();
   }
 
@@ -3923,6 +3931,7 @@ async function renderChapterPage(storyId, arcId, chapterId) {
 }
 
 function enterChapterCinema(trigger) {
+  if (pictureGallery) return pictureGallery.open(trigger);
   openCinematicReader(trigger, (root, rootMargin) => {
     clearSoundtrackCueObserver();
     observeSoundtrackCues(root, rootMargin);
