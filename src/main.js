@@ -1,3 +1,5 @@
+import { libraryLink, resolveRecord } from "./character-library.js";
+import { openLibrary } from "./library-dialog.js";
 import { createDataAdapter } from "./data.js";
 import { isPictureGallery, mountPictureGallery } from "./picture-gallery.js";
 import "./picture-gallery.css";
@@ -1726,6 +1728,7 @@ function mergeImportedCharacters(text, existingCharacters) {
     }
     const index = characters.findIndex((character) => normalizeCharacterKey(character.dialogId ?? character.name) === key);
     const character = {
+      ...libraryLink(entry),
       id: index >= 0 ? characters[index].id : makeClientId("character"),
       dialogId,
       displayName,
@@ -1773,7 +1776,7 @@ function renderDialogBlock(dialog, characters) {
     <blockquote class="dialog-block ${character ? "" : "is-missing"}" style="--dialog-main: ${mainColor}; --dialog-secondary: ${secondaryColor};">
       <div class="dialog-speaker">${escapeHtml(displayName)}</div>
       <div class="dialog-content ${portraitUrl ? "has-portrait" : ""}">
-        ${portraitUrl ? `<img class="dialog-portrait" src="${escapeHtml(portraitUrl)}" alt="${escapeHtml(displayName)}" loading="lazy" />` : ""}
+        ${portraitUrl ? `<img class="dialog-portrait" referrerpolicy="no-referrer" src="${escapeHtml(portraitUrl)}" alt="${escapeHtml(displayName)}" loading="lazy" />` : ""}
         <div class="dialog-message">${renderInlineDialogMarkdown(dialog.message)}</div>
       </div>
     </blockquote>
@@ -2792,7 +2795,10 @@ async function renderCreator() {
             <h1>Creator</h1>
             <p class="muted">Manage your stories and the collections you help edit.</p>
           </div>
-          <button class="primary-button" data-action="create-story" ${user ? "" : "disabled"}>Create story</button>
+          <div class="card-actions">
+            <button class="ghost-button" data-action="character-library">Character library</button>
+            <button class="primary-button" data-action="create-story" ${user ? "" : "disabled"}>Create story</button>
+          </div>
         </div>
         ${renderIncomingTransferPanel(transfers)}
         ${loginNotice}
@@ -3245,9 +3251,10 @@ function renderCharacterPanel(chapter) {
       <div class="section-header">
         <div>
           <h3>Characters</h3>
-          <p class="muted">Create reusable speaker colors for dialogue in this chapter.</p>
+          <p class="muted">Use a shared skin or create a local speaker. Each appearance has its own dialogue ID.</p>
         </div>
         <div class="card-actions">
+          ${markdownMode ? `<button class="ghost-button" type="button" data-action="character-library" data-chapter-id="${escapeHtml(chapter.id)}">Add from library</button>` : ""}
           <span class="pill">${characters.length} character(s)</span>
           <button class="small-button" type="button" data-action="export-characters" ${characters.length ? "" : "disabled"}>Export</button>
           <button class="small-button" type="button" data-action="open-character-import">Import</button>
@@ -3292,6 +3299,8 @@ function renderCharacterPanel(chapter) {
       ` : '<div class="notice">Character dialogue blocks are available in Markdown Mode only.</div>'}
       <div class="character-list">
         ${characters.length ? characters.map((character) => {
+          const person = chapter.resolvedLibrary?.characters.find(p => p.id === character.libraryCharacterId);
+          const skin = person?.skins.find(s => s.id === character.librarySkinId);
           const mainColor = normalizeCharacterColor(character.mainColor, "#8f5f35");
           const secondaryColor = normalizeCharacterColor(character.secondaryColor, "#d7b56d");
           const dialogId = character.dialogId ?? character.name;
@@ -3306,16 +3315,18 @@ function renderCharacterPanel(chapter) {
                 </div>
                 <div>
                   <strong>${escapeHtml(displayName)}</strong>
+                  ${character.librarySkinId ? `<div class="cast-linked">${skin ? escapeHtml(person.name + " · " + skin.name) : "Linked · saved copy"}</div>` : ""}
                   <div class="muted mono">ID: ${escapeHtml(dialogId)}</div>
                 </div>
               </div>
-              ${character.portraitUrl ? `<img class="character-portrait-preview" src="${escapeHtml(getDisplayImageUrl(character.portraitUrl))}" alt="Portrait of ${escapeHtml(displayName)}" loading="lazy" />` : ""}
+              ${character.portraitUrl ? `<img class="character-portrait-preview" referrerpolicy="no-referrer" src="${escapeHtml(getDisplayImageUrl(character.portraitUrl))}" alt="Portrait of ${escapeHtml(displayName)}" loading="lazy" />` : ""}
               <div class="muted mono">${escapeHtml(marker)}Hello</div>
               ${markdownMode ? `
                 <div class="card-actions">
                   <button class="small-button" data-action="insert-dialog-marker" data-character-id="${escapeHtml(dialogId)}">Insert dialog</button>
                   <button class="small-button" data-action="copy-dialog-marker" data-character-id="${escapeHtml(dialogId)}">Copy</button>
-                  <button class="small-button" data-action="edit-character" data-character-record-id="${character.id}" data-character-dialog-id="${escapeHtml(dialogId)}" data-character-display-name="${escapeHtml(displayName)}" data-character-portrait-url="${escapeHtml(character.portraitUrl ?? "")}" data-character-main-color="${mainColor}" data-character-secondary-color="${secondaryColor}">Edit</button>
+                  <button class="small-button" type="button" data-action="character-library" data-character-record-id="${escapeHtml(character.id)}" data-chapter-id="${escapeHtml(chapter.id)}">${character.librarySkinId ? "Switch skin" : "Link to library"}</button>
+                  <button class="small-button" data-action="edit-character" data-character-record-id="${character.id}" data-character-dialog-id="${escapeHtml(dialogId)}" data-character-display-name="${escapeHtml(displayName)}" data-character-portrait-url="${escapeHtml(character.portraitUrl ?? "")}" data-character-main-color="${mainColor}" data-character-secondary-color="${secondaryColor}">${character.librarySkinId ? "Edit as local copy" : "Edit"}</button>
                   <button class="small-button danger-icon" title="Delete character" aria-label="Delete character" data-action="delete-character" data-chapter-id="${chapter.id}" data-character-id="${character.id}">🗑</button>
                 </div>
               ` : ""}
@@ -4700,6 +4711,8 @@ async function exportStoryArchive(storyId) {
   const { default: JSZip } = await import("jszip");
   const zip = new JSZip();
   const storyFolder = zip.folder(sanitizeFileName(story.title, "Story"));
+  const linked = story.arcs.some(arc => arc.phases?.some(phase => phase.chapters?.some(c => c.characters?.some(r => r.librarySkinId))));
+  const library = linked ? await state.adapter.getLibrary() : null;
 
   story.arcs.forEach((arc, arcIndex) => {
     const arcFolder = storyFolder.folder(`${String(arcIndex + 1).padStart(2, "0")} - ${sanitizeFileName(arc.title, "Arc")}`);
@@ -4707,7 +4720,8 @@ async function exportStoryArchive(storyId) {
       const phaseFolder = arcFolder.folder(`${String(phaseIndex + 1).padStart(2, "0")} - ${sanitizeFileName(phase.title, "Phase")}`);
       (phase.chapters ?? []).forEach((chapter, chapterIndex) => {
         const fileName = `${String(chapterIndex + 1).padStart(2, "0")} - ${sanitizeFileName(chapter.title, "Chapter")}.html`;
-        phaseFolder.file(fileName, renderExportChapterHtml(story, arc, phase, chapter));
+        const copy = library ? { ...chapter, characters: chapter.characters.map(r => resolveRecord(r, library)) } : chapter;
+        phaseFolder.file(fileName, renderExportChapterHtml(story, arc, phase, copy));
       });
     });
   });
@@ -5059,12 +5073,39 @@ document.addEventListener("click", async (event) => {
     return render();
   }
 
+  if (action === "character-library") {
+    const id = actionTarget.dataset.chapterId;
+    const chapter = id ? await state.adapter.getChapter(id) : null;
+    if (id && (!chapter || state.route.params.chapterId !== id)) return;
+    return openLibrary({
+      adapter: state.adapter, admin: isAdmin() || state.adapter.mode === "local",
+      escapeHtml, imageUrl: getDisplayImageUrl, normalizeUrl: normalizeExternalImageUrl,
+      makeId: makeClientId, recordId: actionTarget.dataset.characterRecordId,
+      records: chapter?.characters ?? [],
+      onChange: chapter ? library => {
+        state.editorCharacters = state.editorCharacters.map(r => resolveRecord(r, library));
+        document.querySelector(".character-panel").outerHTML = renderCharacterPanel({
+          ...chapter, characters: state.editorCharacters, resolvedLibrary: library,
+        });
+        updateChapterPreviewFromEditor();
+      } : null,
+      onAssign: chapter ? async records => {
+        if (state.route.params.chapterId !== id) throw new Error("Chapter changed. Reopen the library.");
+        const patch = await getChapterEditorPatch(chapter, {characters: records});
+        await state.adapter.updateChapter(id, patch);
+        state.saveStatus = "Library skin linked to chapter.";
+        await render();
+      } : null,
+    });
+  }
+
   if (action === "export-characters") {
     const status = document.querySelector("#character-transfer-status");
     const payload = {
       format: "ulunavir-characters",
       version: 1,
       characters: state.editorCharacters.map((character) => ({
+        ...libraryLink(character),
         dialogId: character.dialogId ?? character.name,
         displayName: character.displayName ?? character.name,
         mainColor: character.mainColor,
@@ -5139,7 +5180,8 @@ document.addEventListener("click", async (event) => {
     if (portraitInput) portraitInput.value = actionTarget.dataset.characterPortraitUrl ?? "";
     mainColorInput.value = normalizeCharacterColor(actionTarget.dataset.characterMainColor, "#8f5f35");
     secondaryColorInput.value = normalizeCharacterColor(actionTarget.dataset.characterSecondaryColor, "#d7b56d");
-    if (saveButton) saveButton.textContent = "Save character";
+    if (saveButton) saveButton.textContent = state.editorCharacters.find(c => c.id === recordInput.value)?.librarySkinId
+      ? "Save & unlink from library" : "Save character";
     if (cancelButton) cancelButton.hidden = false;
     displayNameInput.focus();
     document.querySelector(".character-panel")?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -5230,7 +5272,7 @@ document.addEventListener("click", async (event) => {
     const characters = existing
       ? (chapter.characters ?? []).map((character) => (
         character.id === existing.id
-          ? { ...character, dialogId, displayName, portraitUrl, mainColor, secondaryColor }
+          ? { id: character.id, dialogId, displayName, portraitUrl, mainColor, secondaryColor }
           : character
       ))
       : [...(chapter.characters ?? []), {

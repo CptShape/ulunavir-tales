@@ -53,6 +53,15 @@ service cloud.firestore {
         );
     }
 
+    // Public catalogue only. Chapter text and private inventory never belong here.
+    match /characterLibraries/global {
+      allow get: if true;
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['characters', 'revision'])
+        && request.resource.data.characters is list
+        && request.resource.data.revision is int;
+    }
+
     match /users/{userId} {
       allow read, write: if isAdmin() || (signedIn() && request.auth.uid == userId);
     }

@@ -12,6 +12,8 @@ import {
   where,
 } from "firebase/firestore";
 
+import { libraryLink, newLibrary, resolveRecord } from "./character-library.js";
+
 const STORAGE_KEY = "storyforge-state-v1";
 
 const demoStoryId = "story-demo";
@@ -221,6 +223,7 @@ function normalizeChapter(chapter) {
     characters: (chapter.characters ?? []).map((character) => {
       const legacyName = character.name?.trim() || "character";
       return {
+        ...libraryLink(character),
         id: character.id ?? makeId("character"),
         dialogId: character.dialogId?.trim() || legacyName,
         displayName: character.displayName?.trim() || legacyName,
@@ -366,6 +369,15 @@ function ensureLocalArcMigration(state, arcId) {
 function createLocalAdapter() {
   return {
     mode: "local",
+    async getLibrary() {
+      return loadLocalState().characterLibrary ?? newLibrary();
+    },
+    async saveLibrary(next) {
+      const state = loadLocalState();
+      if ((state.characterLibrary?.revision ?? 0) !== next.revision - 1) throw new Error("Library changed. Reopen it and retry.");
+      state.characterLibrary = next;
+      saveLocalState(state);
+    },
     async getUserProfile(userId) {
       if (!userId) {
         return null;
@@ -1092,6 +1104,17 @@ function createFirebaseAdapter(authClient) {
 
   return {
     mode: "firebase",
+    async getLibrary() {
+      return (await getDoc(doc(db, "characterLibraries", "global"))).data() ?? newLibrary();
+    },
+    async saveLibrary(next) {
+      const ref = doc(db, "characterLibraries", "global");
+      await runTransaction(db, async tx => {
+        const current = (await tx.get(ref)).data() ?? newLibrary();
+        if (next.revision !== current.revision + 1) throw new Error("Library changed. Reopen it and retry.");
+        tx.set(ref, next);
+      });
+    },
     async getUserProfile(userId) {
       if (!userId) {
         return null;
@@ -1793,9 +1816,22 @@ function createFirebaseAdapter(authClient) {
 }
 
 export async function createDataAdapter(authClient) {
-  if (authClient?.mode === "firebase" && authClient.db) {
-    return createFirebaseAdapter(authClient);
-  }
-
-  return createLocalAdapter();
+  const adapter = authClient?.mode === "firebase" && authClient.db
+    ? createFirebaseAdapter(authClient) : createLocalAdapter();
+  const getChapter = adapter.getChapter.bind(adapter);
+  adapter.getChapter = async id => {
+    const chapter = await getChapter(id);
+    if (chapter?.characters.some(c => c.librarySkinId)) {
+      try {
+        const library = await adapter.getLibrary();
+        chapter.characters = chapter.characters.map(record => resolveRecord(record, library));
+        // Only attach to the view. Chapter writes copy the records, never the library.
+        Object.defineProperty(chapter, "resolvedLibrary", { value: library });
+      } catch (error) {
+        console.warn("Using chapter copies of linked portraits.", error);
+      }
+    }
+    return chapter;
+  };
+  return adapter;
 }
