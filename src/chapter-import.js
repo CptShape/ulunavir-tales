@@ -1,3 +1,4 @@
+import { splitSpeakers, npcName, speakerKey } from "./dialogue.js";
 import { npcMarker } from "./npc.js";
 
 export const MAX_CHAPTER_FILES = 20;
@@ -70,8 +71,7 @@ export function parseChapterFile(text, readCharacters, readSoundtrack) {
       }
     }
   }
-  const characterKey = (id) => id.trim().replace(/\s+/g, " ").toLowerCase();
-  const characterIds = new Set(characters.map((character) => characterKey(character.dialogId)));
+  const characterIds = new Set(characters.map((character) => speakerKey(character.dialogId)));
   const assets = new Map();
   for (const image of file.images) {
     if (typeof image?.id !== "string" || !ITEM_ID.test(image.id) || assets.has(image.id)
@@ -107,7 +107,7 @@ export function parseChapterFile(text, readCharacters, readSoundtrack) {
     }
     const dialog = /^\s*\[dialog:\s*([^:\]\r\n]+?)(?:\s*:\s*([^\]\r\n]+?))?\][ \t]*(.*)$/i.exec(line);
     if (/^\s*\[dialog:/i.test(line)
-      && (!dialog || !characterIds.has(characterKey(dialog[1])) || !dialog[3].trim())) {
+      && (!dialog || splitSpeakers(dialog[1]).some(id => !characterIds.has(speakerKey(id)) && !npcName(id)) || !dialog[3].trim())) {
       throw new Error(`Line ${index + 1}: dialogue needs a known character ID and speech on the same line.`);
     }
     const image = /^[ \t]*!\[([^\]]*)\]\(@image:([a-z0-9_-]+)\)[ \t]*$/.exec(line);

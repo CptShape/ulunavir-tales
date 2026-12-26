@@ -1,4 +1,5 @@
-import { castArcs, filterCast, listCastStories } from "./library-filter.js";
+import { dialogueLines } from "./dialogue.js";
+import { allCastArcs, castArcs, filterCast, listCastStories } from "./library-filter.js";
 import { NPC_STYLE, npcMarker } from "./npc.js";
 import { planConversion, planMerge, planNpcConversion, skinKey } from "./library-merge.js";
 import { assignSkin, changeLibrary, defaultSkin, resolveRecord } from "./character-library.js";
@@ -43,7 +44,8 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
   try { library = await adapter.getLibrary(); }
   catch { status.textContent = "Could not load the library. Check your connection and try again."; return; }
   let query = "";
-  let stories, scope;
+  let stories, scope, allArcs;
+  let sort = "name";
   let arcId = "";
   const forgetScope = () => { scope = null; arcId = ""; };
   const countLabel = n => n + (n === 1 ? " chapter" : " chapters");
@@ -74,11 +76,16 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
       <div class="cast-filters">
         <label>Story<select name="story" disabled><option value="">Loading stories…</option></select></label>
         <label>Arc<select name="arc" disabled><option value="">All arcs</option></select></label>
+        <label>Sort by<select name="sort">
+          <option value="name">Name A–Z</option>
+          <option value="most">Most dialogue first</option>
+          <option value="least">Least dialogue first</option>
+        </select></label>
         ${button("Clear filters","clear")}
       </div></div>
       <small class="cast-count" aria-live="polite"></small><div class="cast-list"></div>`;
     if ($('[data-cast="login"]')) $('[data-cast="login"]').onclick = async () => {
-      try { await onLogin(); admin = true; signedIn = true; stories = null; forgetScope(); browse("Signed in as site administrator."); }
+      try { await onLogin(); admin = true; signedIn = true; stories = null; allArcs = null; forgetScope(); browse("Signed in as site administrator."); }
       catch (err) { say(err.message); }
     };
     const review = $('[data-cast="review"]');
@@ -97,11 +104,34 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
     const search = $('input[type="search"]');
     const storySelect = $('select[name="story"]');
     const arcSelect = $('select[name="arc"]');
+    const sortSelect = $('select[name="sort"]');
+    sortSelect.value = sort;
     const reset = $('[data-cast="clear"]');
     const count = $(".cast-count");
     const list = $(".cast-list");
     let cast = scope && filterCast(library, scope.arcs, arcId);
     let loading = false;
+    let totals;
+    const loadTotals = async () => {
+      if (scope || sort === "name" || totals || loading) return;
+      const pending = allArcs ??= (async () => {
+        stories ??= listCastStories(adapter, admin, user);
+        return allCastArcs(adapter, admin, await stories, canEditStory);
+      })();
+      try {
+        const arcs = await pending;
+        if (pending !== allArcs || !list.isConnected) return;
+        totals = filterCast(library, arcs, "").counts;
+        draw();
+      } catch {
+        if (pending !== allArcs) return;
+        allArcs = null;
+        if (!list.isConnected || scope || loading || sort === "name") return;
+        sort = sortSelect.value = "name";
+        draw();
+        count.textContent = "Dialogue counts unavailable. Choose a sort order to retry.";
+      }
+    };
     const arcOptions = () => {
       arcSelect.replaceChildren(new Option("All arcs", ""));
       for (const arc of scope?.arcs ?? []) arcSelect.add(new Option(arc.title, arc.id));
@@ -112,12 +142,20 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
       query = search.value;
       const needle = query.trim().toLowerCase();
       list.replaceChildren();
-      reset.disabled = !(query || scope || loading);
+      reset.disabled = !(query || scope || loading || sort !== "name");
       if (loading) {
         count.textContent = "Loading chapter characters…";
         return;
       }
-      for (const person of [...library.characters].sort((a,b) => a.name.localeCompare(b.name))) {
+      const counts = cast?.counts ?? totals;
+      if (sort !== "name" && !counts) {
+        count.textContent = "Counting dialogue lines…";
+        return;
+      }
+      const lines = person => counts?.get(person.id) ?? 0;
+      const direction = sort === "most" ? -1 : sort === "least" ? 1 : 0;
+      const sorted = [...library.characters].sort((a,b) => direction * (lines(a) - lines(b)) || a.name.localeCompare(b.name));
+      for (const person of sorted) {
         const appearances = cast?.people.get(person.id);
         if (cast && !appearances) continue;
         const primary = defaultSkin(person);
@@ -128,7 +166,8 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
         const skins = merging ? ordered : ordered.filter(matches);
         const primaryKey = skinKey(person, primary);
         const section = document.createElement("section");
-        section.innerHTML = `<header><h3>${esc(person.name)}</h3><div>
+        const score = direction ? `<small class="cast-lines">${lines(person)} dialogue ${lines(person) === 1 ? "line" : "lines"}</small>` : "";
+        section.innerHTML = `<header><div><h3>${esc(person.name)}</h3>${score}</div><div>
           ${merging ? button(selected.has(primaryKey) ? "Deselect character" : "Select character", "select")
             : admin ? button("Edit character", "character")+button("New skin","new-skin")
               + (canManage && library.characters.length > 1 ? button("Convert to skin", "convert") : "")
@@ -180,6 +219,12 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
     };
     if (admin && !merging) $('[data-cast="new"]').onclick = () => edit();
     search.oninput = draw;
+    sortSelect.onchange = () => {
+      sort = sortSelect.value;
+      modal.scrollTop = 0;
+      draw();
+      loadTotals();
+    };
     arcSelect.onchange = () => {
       arcId = arcSelect.value;
       cast = filterCast(library, scope.arcs, arcId);
@@ -196,7 +241,7 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
       modal.scrollTop = 0;
       arcOptions();
       draw();
-      if (!id) return;
+      if (!id) return loadTotals();
       try {
         const story = await adapter.getStory(id, {readOnly:true});
         if (!storySelect.isConnected || current !== request) return;
@@ -214,16 +259,19 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
         cast = null;
         draw();
         count.textContent = "Could not load this story. Showing all stories. Select it again to retry.";
+        loadTotals();
       }
     };
     reset.onclick = () => {
       search.value = "";
+      sort = sortSelect.value = "name";
       storySelect.value = "";
       storySelect.onchange();
       search.focus();
     };
     arcOptions();
     draw();
+    loadTotals();
     search.focus();
     try {
       stories ??= listCastStories(adapter, admin, user);
@@ -271,11 +319,15 @@ export async function openLibrary({ adapter, admin, escapeHtml: esc, imageUrl, n
     say("Saving library and chapter changes together…");
     await adapter.saveLibrary(plan.next, plan.updates);
     library = plan.next;
+    allArcs = null;
     if (scope) {
-      const changes = new Map(plan.updates.map(u => [u.id, u.patch.characters]));
+      const changes = new Map(plan.updates.map(u => [u.id, u.patch]));
       for (const arc of scope.arcs) {
         for (const chapter of arc.chapters) {
-          if (changes.has(chapter.id)) chapter.characters = changes.get(chapter.id);
+          const patch = changes.get(chapter.id);
+          if (!patch) continue;
+          chapter.characters = patch.characters;
+          if (patch.body !== undefined) chapter.lines = dialogueLines(patch);
         }
       }
     }

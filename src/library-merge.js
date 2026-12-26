@@ -1,3 +1,4 @@
+import { mapDialogue, npcId, speakerKey as normalize } from "./dialogue.js";
 import { npcMarker } from "./npc.js";
 import { appearanceHistory, appearanceKey, defaultSkin, resolveRecord } from "./character-library.js";
 
@@ -58,8 +59,6 @@ export function mergeIdentities(library, selection, keep) {
   return {next,kept,moved,links,legacy};
 }
 
-const normalize = text => text.trim().replace(/\s+/g," ").toLowerCase();
-const tag = /^([ \t]*\[dialog:[ \t]*)([^:\]\r\n]+?)(?=[ \t]*[:\]])/gim;
 
 // Firestore queries and transaction reads can return the same map in different
 // field orders. Keep array order significant, including the order of speakers.
@@ -87,14 +86,14 @@ function convertNpcLines(chapter, keys, name, characters, local, linked) {
   const body = chapter.body ?? "";
   let count = 0, overrides = 0;
   // Only change speaker tags at line starts. Leave examples in code blocks intact.
-  const text = chapter.renderMode === "html" ? body : body.replace(
-    /^[ \t]*```[\s\S]*?(?:```|(?![\s\S]))|^([ \t]*)\[dialog:[ \t]*([^:\]\r\n]+?)(?:[ \t]*:[ \t]*([^\]\r\n]+?))?\]/gim,
-    (whole, indent, alias, override) => {
-      if (!alias || !keys.has(normalize(alias))) return whole;
-      count++;
-      if (override?.trim()) overrides++;
-      return indent + npcMarker(override?.trim() || name);
-    });
+  const text = chapter.renderMode === "html" ? body : mapDialogue(body, (ids, override) => {
+    const matches = id => keys.has(normalize(id));
+    if (!ids.some(matches)) return;
+    count++;
+    if (override) overrides++;
+    if (ids.every(matches)) return npcMarker(override || name);
+    return ids.map(id => matches(id) ? npcId(name) : id);
+  });
   return chapterImpact(chapter, chapter.characters, characters, text, {local, linked, count, overrides});
 }
 
@@ -144,12 +143,11 @@ function planChapter(chapter, merge) {
   }
   const rewrite = new Map([...replacements].map(([r,to])=>[normalize(r.dialogId || r.name),to]));
   let count=0, renamed=0;
-  const text = chapter.renderMode === "html" ? body : body.replace(tag,(whole,prefix,id)=>{
-    const key = normalize(id);
-    if (keys.has(key)) count++;
-    if (!rewrite.has(key)) return whole;
+  const text = chapter.renderMode === "html" ? body : mapDialogue(body, ids => {
+    if (ids.some(id => keys.has(normalize(id)))) count++;
+    if (!ids.some(id => rewrite.has(normalize(id)))) return;
     renamed++;
-    return prefix+rewrite.get(key);
+    return ids.map(id => rewrite.get(normalize(id)) ?? id);
   });
   const characters = rows.filter(row => !replacements.has(row));
   return chapterImpact(chapter, before, characters, text, {local,linked,count,renamed,removed:replacements.size});

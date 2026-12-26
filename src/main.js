@@ -1,3 +1,5 @@
+import { npcName, renameSpeaker, speakerKey as normalizeCharacterKey, splitSpeakers } from "./dialogue.js";
+import "./shared-dialogue.css";
 import { NPC_STYLE, npcMarker } from "./npc.js";
 import { libraryLink, resolveRecord } from "./character-library.js";
 import { openLibrary } from "./library-dialog.js";
@@ -1688,14 +1690,6 @@ function renderChapterMedia(url, escapedAlt) {
   return `<img alt="${escapedAlt}" ${sourceAttribute} loading="lazy" decoding="async" />`;
 }
 
-function normalizeCharacterKey(value) {
-  return String(value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
-}
-
-function escapeRegExp(value) {
-  return String(value ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function normalizeCharacterColor(value, fallback) {
   const color = String(value ?? "").trim();
   return /^#[0-9a-f]{6}$/i.test(color) ? color : fallback;
@@ -1715,7 +1709,7 @@ function mergeImportedCharacters(text, existingCharacters) {
     const dialogId = typeof entry.dialogId === "string" ? entry.dialogId.trim() : "";
     const displayName = typeof entry.displayName === "string" ? entry.displayName.trim() : "";
     const key = normalizeCharacterKey(dialogId);
-    if (!dialogId || /[:\[\]\r\n]/.test(dialogId) || !displayName) {
+    if (!dialogId || /[:,\[\]\r\n]/.test(dialogId) || dialogId.startsWith("npc=") || !displayName) {
       throw new Error("Every character needs a valid Dialogue ID and Display Name.");
     }
     if (importedKeys.has(key)) throw new Error(`Duplicate Dialogue ID in import: ${dialogId}`);
@@ -1768,10 +1762,44 @@ function renderMarkdownLink(match, label, url) {
 }
 
 function renderDialogBlock(dialog, characters) {
+  const ids = dialog.npc ? [] : splitSpeakers(dialog.characterName);
+  if (ids.length > 1) return renderSharedDialogue(ids, characters, dialog);
   const character = dialog.npc ? NPC_STYLE : characters.get(normalizeCharacterKey(dialog.characterName));
   const displayName = dialog.displayName?.trim() || character?.displayName || character?.name || dialog.characterName;
   return renderDialogueBox(character, displayName, dialog.message);
 }
+
+function renderSharedDialogue(ids, characters, dialog) {
+  const speakers = ids.map(id => {
+    const temp = npcName(id);
+    const record = temp ? NPC_STYLE : characters.get(normalizeCharacterKey(id));
+    return {
+      name: temp || record?.displayName || record?.name || id,
+      main: normalizeCharacterColor(record?.mainColor, "#705846"),
+      accent: normalizeCharacterColor(record?.secondaryColor, "#c3a77a"),
+      url: record?.portraitUrl ? getDisplayImageUrl(record.portraitUrl) : "",
+      missing: !record,
+    };
+  });
+  const names = new Intl.ListFormat("tr").format(speakers.map(s => s.name));
+  const faces = speakers.map(s => `
+    <span class="shared-face" style="--face-color:${s.main};--face-accent:${s.accent}" aria-hidden="true">
+      ${escapeHtml(Array.from(s.name)[0] || "?")}
+      ${s.url ? `<img class="dialog-portrait" src="${escapeHtml(s.url)}" referrerpolicy="no-referrer" alt="" loading="lazy">` : ""}
+    </span>`).join("");
+  const palette = speakers.map(s => s.main).join(",");
+  const accents = speakers.map(s => s.accent).join(",");
+  return `<blockquote class="dialog-block shared-dialogue ${speakers.some(s => s.missing) ? "is-missing" : ""}"
+    style="--face-columns:${Math.min(speakers.length,3)};--dialog-main:${speakers[0].main};--dialog-secondary:${speakers.at(-1).accent};--palette:${palette};--accents:${accents}">
+    <div class="shared-faces">${faces}</div>
+    <div class="dialog-speaker">${escapeHtml(dialog.displayName || names)}</div>
+    <div class="dialog-message">${renderInlineDialogMarkdown(dialog.message)}</div>
+  </blockquote>`;
+}
+
+document.addEventListener("error", event => {
+  if (event.target instanceof HTMLImageElement && event.target.matches(".shared-face img")) event.target.remove();
+}, true);
 
 function renderDialogueBox(character, displayName, message) {
   const mainColor = normalizeCharacterColor(character?.mainColor, "#705846");
@@ -3307,7 +3335,7 @@ function renderCharacterPanel(chapter) {
             <button id="cancel-character-edit-button" class="small-button" data-action="cancel-character-edit" type="button" hidden>Cancel</button>
           </div>
         </div>` : ""}
-        <div class="notice character-syntax"><span class="mono">Use [dialog: jv] Hello or [dialog: jv: ???] Hello. For a temporary speaker, use [npc: Guard] Halt!</span></div>
+        <div class="notice character-syntax"><span class="mono">Use [dialog: jv] Hello or [dialog: jv: ???] Hello. For shared dialogue, use [dialog: rem,ram] Hello. For a temporary speaker, use [npc: Guard] Halt!</span></div>
       ` : '<div class="notice">Character dialogue blocks are available in Markdown Mode only.</div>'}
       <div class="character-list">
         ${characters.length ? characters.map((character) => {
@@ -3980,7 +4008,8 @@ function renderChapterEditor(story, arc, chapter, readableChapters, chapterIndex
                   <span class="editor-mode-label">${renderMode === "html" ? "Word document" : "Markdown"}</span>
                 </div>
                 <div class="card-actions">
-                  ${renderMode === "markdown" ? '<button class="ghost-button" type="button" data-action="open-npc">NPC dialogue</button>' : ""}
+                  ${renderMode === "markdown" ? `<button class="ghost-button" type="button" data-action="open-shared" ${chapter.characters?.length >= 2 ? "" : "disabled"}>Shared dialogue</button>
+                    <button class="ghost-button" type="button" data-action="open-npc">NPC dialogue</button>` : ""}
                   <button class="ghost-button" type="button" data-action="open-docx-import">Import .docx</button>
                   ${renderMode === "html" ? '<button class="ghost-button" type="button" data-action="switch-markdown-mode">Markdown Mode</button>' : ""}
                 </div>
@@ -3996,6 +4025,18 @@ function renderChapterEditor(story, arc, chapter, readableChapters, chapterIndex
                 </div>
               ` : ""}
               ${renderMode === "markdown" ? `
+                <template id="shared-template">
+                  <form class="cast-body">
+                    <h3>Shared dialogue</h3>
+                    <p>Choose at least two speakers in the order they should appear.</p>
+                    <div class="shared-options">${(chapter.characters ?? []).map(c => `
+                      <label><input type="checkbox" value="${escapeHtml(c.dialogId ?? c.name)}">
+                        ${escapeHtml(c.displayName || c.name)} <small>${escapeHtml(c.dialogId ?? c.name)}</small></label>`).join("")}</div>
+                    <output class="mono"></output>
+                    <footer><button class="small-button" type="button">Cancel</button>
+                      <button class="primary-button" type="submit" disabled>Insert dialogue</button></footer>
+                  </form>
+                </template>
                 <template id="npc-template">
                   <form class="cast-body">
                     <h3 id="npc-heading">NPC dialogue</h3>
@@ -5301,10 +5342,7 @@ document.addEventListener("click", async (event) => {
     if (existing && normalizeCharacterKey(previousDialogId) !== characterKey) {
       const bodyInput = document.querySelector("#chapter-body-input");
       if (bodyInput instanceof HTMLTextAreaElement) {
-        bodyInput.value = bodyInput.value.replace(
-          new RegExp(`(\\[dialog:\\s*)${escapeRegExp(previousDialogId)}(?=\\s*(?::|\\]))`, "gi"),
-          `$1${dialogId}`,
-        );
+        bodyInput.value = renameSpeaker(bodyInput.value, previousDialogId, dialogId);
         bodyInput.dispatchEvent(new Event("input", { bubbles: true }));
       }
     }
@@ -5337,6 +5375,37 @@ document.addEventListener("click", async (event) => {
       ? `${displayName}'s character settings and dialogue references were updated.`
       : `${displayName} was added with the dialogue ID ${dialogId}.`;
     return render();
+  }
+
+  if (action === "open-shared") {
+    const textarea = document.querySelector("#chapter-body-input");
+    if (!textarea || textarea.disabled) return;
+    const dialog = document.createElement("dialog");
+    dialog.className = "cast-library shared-picker";
+    dialog.setAttribute("aria-label", "Shared dialogue");
+    dialog.append(document.querySelector("#shared-template").content.cloneNode(true));
+    appRoot.append(dialog);
+    const ids = new Set();
+    const form = dialog.querySelector("form");
+    const marker = () => "[dialog:" + [...ids].join(",") + "]";
+    dialog.onclose = () => dialog.remove();
+    form.querySelector('[type="button"]').onclick = () => dialog.close();
+    form.onchange = ({target}) => {
+      if (target.checked) ids.add(target.value);
+      else ids.delete(target.value);
+      form.querySelector("output").value = ids.size ? marker() : "";
+      form.querySelector('[type="submit"]').disabled = ids.size < 2;
+    };
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (ids.size < 2) return;
+      const selected = textarea.value.slice(textarea.selectionStart, textarea.selectionEnd);
+      const prefix = marker() + " ";
+      dialog.close();
+      insertTextIntoTextarea(textarea, selected.trim() ? selected.split("\n").map(line => line.trim() ? prefix + line : line).join("\n") : prefix);
+    };
+    dialog.showModal();
+    return;
   }
 
   if (action === "open-npc" || action === "close-npc") {

@@ -25,6 +25,12 @@ Choose a story in **Character library**, then select an arc or leave **All arcs*
 
 All registered speakers link to the public library, including in draft chapters. Adding or importing characters reuses matching appearances. Administrators can create missing characters or alternate skins in the same save. Chapter dialogue IDs remain independent. Use **Switch skin** to change the link and **Edit skin** in the library to change a shared appearance everywhere.
 
+## Shared dialogue
+
+Use **Shared dialogue** in the Markdown editor to select speakers in order, or type `[dialog:rem,ram] “Red Bull.”`. Each ID refers to a speaker already in the chapter. The reader uses their individual skins, names, portraits and colors. A name after a second colon overrides the group label. A conversion to NPC keeps the other participants in the group.
+
+Under **Character library → Sort by**, select **Most dialogue first** or **Least dialogue first**. Counts include all skins in the selected story and arc, or all accessible chapters without a filter. Each dialogue marker counts once for every distinct participating character. Temporary NPCs are excluded.
+
 ## Temporary NPC dialogue
 
 Use `[npc: Market guard] The gates close at dusk.` on a separate line in Markdown. The editor’s **NPC dialogue** button inserts this marker at the cursor or wraps selected lines. Only the visible name is needed. NPCs share one color scheme, have no portrait and require no entry in a chapter file’s `characters` array.
