@@ -55,6 +55,20 @@ export function mergeIdentities(library, selection, keep) {
 const normalize = text => text.trim().replace(/\s+/g," ").toLowerCase();
 const tag = /^([ \t]*\[dialog:[ \t]*)([^:\]\r\n]+?)(?=[ \t]*[:\]])/gim;
 
+// Firestore queries and transaction reads can return the same map in different
+// field orders. Keep array order significant, including the order of speakers.
+function sameData(a, b) {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length
+      && a.every((value, i) => sameData(value, b[i]));
+  }
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length
+    && keys.every(key => Object.hasOwn(b, key) && sameData(a[key], b[key]));
+}
+
 function planChapter(chapter, merge) {
   const before = chapter.characters ?? [];
   const replacements = new Map();
@@ -104,7 +118,7 @@ function planChapter(chapter, merge) {
   });
   const characters = rows.filter(row => !replacements.has(row));
   const patch = text === body ? {characters} : {characters,body:text};
-  if (JSON.stringify(before) === JSON.stringify(characters) && text === body) return null;
+  if (sameData(before, characters) && text === body) return null;
   return {id:chapter.id,title:chapter.title,local,linked,count,renamed,removed:replacements.size,
     before,body,arcId:chapter.arcId,renderMode:chapter.renderMode,patch};
 }
@@ -118,7 +132,7 @@ export function planMerge(library, selection, keep, chapters) {
 
 export function checkMergeSnapshot(change, current) {
   if (!current || current.arcId !== change.arcId || current.renderMode !== change.renderMode
-      || (current.body ?? "") !== change.body || JSON.stringify(current.characters ?? []) !== JSON.stringify(change.before)) {
+      || (current.body ?? "") !== change.body || !sameData(current.characters ?? [], change.before)) {
     throw new Error("Chapter changed: " + change.title + ". Review again. Nothing was merged.");
   }
 }

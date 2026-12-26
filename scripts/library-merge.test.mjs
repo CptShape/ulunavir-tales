@@ -32,6 +32,24 @@ test("three duplicate people merge, retaining a real skin and name overrides",()
   assert.throws(()=>checkMergeSnapshot(plan.updates[0],{...chapter,characters:[]}));
 });
 
+test("Firestore field order changes do not conflict, but actual chapter edits still do", () => {
+  const chapter = {
+    id: "chapter-01545288", title: "VII - Envy", arcId: "arc", renderMode: "markdown",
+    body: "A quiet moment.", characters: [record(a,first), record(b,special)],
+  };
+  const [change] = planMerge(library,selection,winner,[chapter]).updates;
+  const reordered = chapter.characters.map(r => Object.fromEntries(Object.entries(r).reverse()));
+  assert.notEqual(JSON.stringify(reordered), JSON.stringify(chapter.characters));
+  assert.doesNotThrow(() => checkMergeSnapshot(change, {...chapter,characters:reordered}));
+  for (const patch of [
+    {characters:reordered.slice().reverse()},
+    {characters:[reordered[0], {...reordered[1],portraitUrl:"different"}]},
+    {characters:[{...reordered[0],extra:"new"},reordered[1]]},
+    {characters:[{...reordered[0],mainColor:"#123456"},reordered[1]]},
+    {body:"Changed"}, {renderMode:"html"}, {arcId:"elsewhere"},
+  ]) assert.throws(() => checkMergeSnapshot(change,{...chapter,...patch}), /Chapter changed/);
+});
+
 test("legacy match survives edits and does not absorb an unrelated local ID",()=>{
   const renamed = changeLibrary(library,"p1","Renamed",{...first,portraitUrl:"new"});
   const alias = record(a,first);
