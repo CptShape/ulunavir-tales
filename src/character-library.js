@@ -37,7 +37,24 @@ export function assignSkin(records, recordId, person, skin, dialogId, newId) {
   return existing ? records.map(r => r.id === existing.id ? next : r) : [...records, next];
 }
 
-export function changeLibrary(library, personId, name, skin) {
+export function defaultSkin(person) {
+  return person.skins.find(s => s.id === person.defaultSkinId)
+    ?? person.skins.find(s => s.name.toLowerCase() === "default")
+    ?? person.skins[0];
+}
+
+// Unlinked chapters have no global ID. Compare the whole original appearance, never just "a" or a name.
+export function appearanceKey(record) {
+  const key = v => (v ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  return JSON.stringify([key(record.displayName || record.name), key(record.dialogId || record.name),
+    (record.portraitUrl ?? "").trim(), key(record.mainColor), key(record.secondaryColor)]);
+}
+
+export function appearanceHistory(person, skin) {
+  return [...new Set([...(skin.legacyKeys ?? []), appearanceKey({...skin, displayName: skin.displayName || person.name})])];
+}
+
+export function changeLibrary(library, personId, name, skin, makeDefault = false) {
   const other = library.characters.filter(p => p.id !== personId);
   const current = library.characters.find(p => p.id === personId);
   if (!name || other.some(p => p.name.toLowerCase() === name.toLowerCase())) {
@@ -48,5 +65,14 @@ export function changeLibrary(library, personId, name, skin) {
     throw new Error("Give each skin a distinct name within this character.");
   }
   if (!/^[a-z0-9_-]+$/i.test(skin.dialogId)) throw new Error("Invalid default dialogue ID.");
-  return { revision: library.revision + 1, characters: [...other, {id: personId, name, skins: [...skins, skin]}] };
+  const before = current?.skins ?? [];
+  const ordered = before.map(old => {
+    const replacement = old.id === skin.id ? {...old, ...skin} : old;
+    if (old === replacement && current.name === name) return old;
+    return {...replacement, legacyKeys: appearanceHistory(current, old)};
+  });
+  if (!before.some(s => s.id === skin.id)) ordered.push(skin);
+  const defaultSkinId = makeDefault || !current ? skin.id : defaultSkin(current).id;
+  const next = {...current, id: personId, name, defaultSkinId, skins: ordered};
+  return { ...library, revision: library.revision + 1, characters: [...other, next] };
 }

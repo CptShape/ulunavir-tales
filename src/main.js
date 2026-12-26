@@ -2844,6 +2844,9 @@ async function renderCreator() {
     `,
     "creator",
   );
+  if (getRouteQuery().get("library") === "1" && state.route.name === "creator") {
+    document.querySelector('[data-action="character-library"]:not([data-chapter-id])')?.click();
+  }
 }
 
 function getCoverMode(item) {
@@ -5075,10 +5078,27 @@ document.addEventListener("click", async (event) => {
 
   if (action === "character-library") {
     const id = actionTarget.dataset.chapterId;
+    if (state.authClient.mode === "firebase") await state.authClient.auth.authStateReady();
     const chapter = id ? await state.adapter.getChapter(id) : null;
     if (id && (!chapter || state.route.params.chapterId !== id)) return;
     return openLibrary({
       adapter: state.adapter, admin: isAdmin() || state.adapter.mode === "local",
+      signedIn: Boolean(state.authClient.auth?.currentUser),
+      onLogin: id ? null : async () => {
+        const result = await state.authClient.signIn();
+        if (!result?.emailVerified || !isAdminEmail(result.email)) {
+          throw new Error("This account can browse the library. Choose the verified site administrator account to manage it.");
+        }
+      },
+      onClose: () => {
+        if (!id && getRouteQuery().get("library") === "1") {
+          const url = new URL(location.href);
+          const q = getRouteQuery();
+          q.delete("library");
+          url.hash = "/creator" + (q.size ? "?" + q : "");
+          history.replaceState(history.state, "", url);
+        }
+      },
       escapeHtml, imageUrl: getDisplayImageUrl, normalizeUrl: normalizeExternalImageUrl,
       makeId: makeClientId, recordId: actionTarget.dataset.characterRecordId,
       records: chapter?.characters ?? [],

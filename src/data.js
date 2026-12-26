@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  getDocsFromServer,
   limit,
   query,
   runTransaction,
@@ -12,6 +13,7 @@ import {
   where,
 } from "firebase/firestore";
 
+import { checkMergeSnapshot } from "./library-merge.js";
 import { libraryLink, newLibrary, resolveRecord } from "./character-library.js";
 
 const STORAGE_KEY = "storyforge-state-v1";
@@ -372,8 +374,16 @@ function createLocalAdapter() {
     async getLibrary() {
       return loadLocalState().characterLibrary ?? newLibrary();
     },
-    async saveLibrary(next) {
+    async listMergeChapters() {
+      return Object.values(loadLocalState().chapters);
+    },
+    async saveLibrary(next, updates = []) {
       const state = loadLocalState();
+      for (const change of updates) {
+        const chapter = state.chapters[change.id];
+        checkMergeSnapshot(change, chapter);
+        Object.assign(chapter, change.patch, {updatedAt:new Date().toISOString()});
+      }
       if ((state.characterLibrary?.revision ?? 0) !== next.revision - 1) throw new Error("Library changed. Reopen it and retry.");
       state.characterLibrary = next;
       saveLocalState(state);
@@ -1107,11 +1117,22 @@ function createFirebaseAdapter(authClient) {
     async getLibrary() {
       return (await getDoc(doc(db, "characterLibraries", "global"))).data() ?? newLibrary();
     },
-    async saveLibrary(next) {
+    async listMergeChapters() {
+      const snapshot = await getDocsFromServer(collection(db, "chapters"));
+      return snapshot.docs.map(d => ({...d.data(),id:d.id}));
+    },
+    async saveLibrary(next, updates = []) {
       const ref = doc(db, "characterLibraries", "global");
       await runTransaction(db, async tx => {
         const current = (await tx.get(ref)).data() ?? newLibrary();
         if (next.revision !== current.revision + 1) throw new Error("Library changed. Reopen it and retry.");
+        // All reads precede writes. A conflict on any chapter cancels the entire merge.
+        const snapshots = await Promise.all(updates.map(change => tx.get(doc(db, "chapters", change.id))));
+        const updatedAt = new Date().toISOString();
+        snapshots.forEach((snapshot, i) => {
+          checkMergeSnapshot(updates[i], snapshot.data());
+          tx.update(snapshot.ref, {...updates[i].patch, updatedAt});
+        });
         tx.set(ref, next);
       });
     },
