@@ -7,6 +7,9 @@ body:has(> .cinematic-editor[open]) > #app { visibility: hidden; }
   text-overflow: ellipsis;
 }
 .ce-title { flex: 1; }
+#chapter-save-status:empty { display: none; }
+#chapter-save-status:not(:empty) { flex-basis: 100%; overflow-wrap: anywhere; }
+.ce-save-status { max-width: 45%; overflow-wrap: anywhere; }
 .ce-status, .ce-title, .ce-art figcaption {
   font: 500 .82rem/1.45 var(--interface-font);
   color: var(--scene-secondary);
@@ -95,6 +98,7 @@ body:has(> .cinematic-editor[open]) > #app { visibility: hidden; }
 }
 @media (max-width: 800px) {
   .ce-title, .ce-status { display: none; }
+  .ce-save-status { display: block; order: 1; max-width: 100%; }
   .cinematic-editor .cinematic-bar { flex-wrap: wrap; }
   .cinematic-editor .cinematic-bar :is(button, strong) { font-size: .78rem; padding-inline: .4rem; }
   .ce-layout:not(:has(.ce-art[hidden])) {

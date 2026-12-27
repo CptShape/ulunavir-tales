@@ -211,15 +211,32 @@ export function openCinematicEditor({ source, title, cover, render, save }) {
   }
   figure.hidden = !scenes.length;
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
-  function finish(persist) {
+  const saveButton = find(".primary-button");
+  const backButton = find(".overlay-button");
+  async function finish(persist) {
+    if (saveButton.disabled) return;
     active?.blur();
+    if (changed) {
+      source.dispatchEvent(new Event("input", { bubbles: true }));
+      changed = false;
+    }
+    if (persist) {
+      saveButton.disabled = backButton.disabled = scroll.inert = true;
+      try {
+        const saved = await save(message => {
+          status.textContent = message;
+          status.classList.add("ce-save-status");
+        });
+        if (!saved || !dialog.open) return;
+      } finally {
+        saveButton.disabled = backButton.disabled = scroll.inert = false;
+      }
+    }
     dialog.close();
     dialog.remove();
-    if (changed) source.dispatchEvent(new Event("input", { bubbles: true }));
-    if (persist) save();
   }
-  find(".overlay-button").onclick = () => finish(false);
-  find(".primary-button").onclick = () => finish(true);
+  backButton.onclick = () => finish(false);
+  saveButton.onclick = () => finish(true);
   dialog.oncancel = e => {
     e.preventDefault();
     finish(false);

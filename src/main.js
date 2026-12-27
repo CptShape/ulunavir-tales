@@ -2297,9 +2297,60 @@ async function getChapterEditorPatch(chapter, overrides = {}) {
     renderMode: draft.renderMode,
     htmlBackground: draft.htmlBackground,
     audioSettings: getCurrentAudioSettings(chapter),
-    characters: state.editorCharacters,
+    // Cast changes pass characters explicitly. Text saves must not register existing skins again.
     ...overrides,
   };
+}
+
+async function saveEditorChapter(button, report) {
+  if (button.disabled) return false;
+  const { storyId, arcId } = state.route.params;
+  const { chapterId } = button.dataset;
+  const status = document.querySelector("#chapter-save-status");
+  function show(message) {
+    status.textContent = message;
+    report?.(message);
+  }
+  button.disabled = true;
+  button.textContent = "Saving…";
+  show("Saving chapter…");
+  try {
+    const chapter = await state.adapter.getChapter(chapterId);
+    if (!button.isConnected) return false;
+    if (!chapter) throw new Error("Chapter not found.");
+    const patch = await getChapterEditorPatch(chapter);
+    if (!button.isConnected) return false;
+    await state.adapter.updateChapter(chapterId, patch);
+    const publication = button.closest(".stack")?.querySelector('[data-panel="publishing"] summary span');
+    if (publication) publication.textContent = patch.published ? "Published" : "Draft";
+    let message = "Chapter saved.";
+    if (patch.published) {
+      show("Chapter saved. Sending announcement…");
+      try {
+        const announcement = await sendChapterAnnouncement({ storyId, arcId, chapterId });
+        if (announcement.skipped) {
+          message = `Chapter saved. ${announcement.reason}`;
+        } else {
+          message = announcement.type === "published"
+            ? "Chapter saved and its first publication was announced on Discord."
+            : "Chapter saved and its update was announced on Discord.";
+        }
+      } catch (error) {
+        message = `Chapter saved, but Discord announcement failed: ${String(error.message || error)}`;
+      }
+    }
+    if (button.isConnected && document.querySelector("#chapter-body-input").value !== patch.body) {
+      message += " Newer text edits are unsaved.";
+    }
+    show(message);
+    return true;
+  } catch (error) {
+    show(`Save failed: ${String(error.message || error)}`);
+    return false;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Save";
+  }
 }
 
 function updateChapterPreviewFromEditor() {
@@ -4142,7 +4193,8 @@ function renderChapterEditor(story, arc, chapter, readableChapters, chapterIndex
             </button>` : ""}
             <button class="ghost-button editor-preview-jump" data-action="jump-to-chapter-preview" type="button">Live preview</button>
             <a class="ghost-button" href="#/stories/${story.id}/arcs/${arc.id}/chapters/${chapter.id}?view=browser">Saved preview</a>
-            <button class="primary-button" data-action="save-chapter" data-chapter-id="${chapter.id}">Save</button>
+            <button type="button" class="primary-button" data-action="save-chapter" data-chapter-id="${chapter.id}">Save</button>
+            <span id="chapter-save-status" class="muted" role="status"></span>
           </div>
         </div>
         ${editorContent}
@@ -4934,7 +4986,7 @@ document.addEventListener("click", async (event) => {
       title: document.querySelector("#chapter-title-input").value,
       cover: cover ? getDisplayImageUrl(cover) : "",
       render: text => renderMarkdown(text, options),
-      save: () => document.querySelector('.editor-page-actions [data-action="save-chapter"]').click(),
+      save: report => saveEditorChapter(document.querySelector('.editor-page-actions [data-action="save-chapter"]'), report),
     });
     return;
   }
@@ -5683,30 +5735,7 @@ document.addEventListener("click", async (event) => {
   }
 
   if (action === "save-chapter") {
-    const chapterId = actionTarget.dataset.chapterId;
-    const chapter = await state.adapter.getChapter(chapterId);
-    const patch = await getChapterEditorPatch(chapter);
-    await state.adapter.updateChapter(chapterId, patch);
-    state.saveStatus = "Chapter saved.";
-    if (patch.published) {
-      try {
-        const announcement = await sendChapterAnnouncement({
-          storyId: state.route.params.storyId,
-          arcId: state.route.params.arcId,
-          chapterId,
-        });
-        if (announcement.skipped) {
-          state.saveStatus = `Chapter saved. ${announcement.reason}`;
-        } else {
-          state.saveStatus = announcement.type === "published"
-            ? "Chapter saved and its first publication was announced on Discord."
-            : "Chapter saved and its update was announced on Discord.";
-        }
-      } catch (error) {
-        state.saveStatus = `Chapter saved, but Discord announcement failed: ${String(error.message || error)}`;
-      }
-    }
-    return render();
+    return saveEditorChapter(actionTarget);
   }
 
   if (action === "set-chapter-cover" || action === "clear-chapter-cover") {
@@ -6057,6 +6086,10 @@ document.addEventListener("change", async (event) => {
 });
 
 document.addEventListener("input", (event) => {
+  if (event.target.matches("#chapter-body-input, #chapter-title-input, #chapter-dm-notes-input, #chapter-published-input, #chapter-cover-input, #chapter-cover-mode-input")) {
+    const status = document.querySelector("#chapter-save-status");
+    if (status) status.textContent = "Unsaved changes";
+  }
   if (
     event.target instanceof HTMLInputElement
     && (
