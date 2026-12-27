@@ -1,5 +1,7 @@
 import { npcName, renameSpeaker, speakerKey as normalizeCharacterKey, splitSpeakers } from "./dialogue.js";
 import "./shared-dialogue.css";
+import { openCinematicEditor } from "./cinematic-editor.js";
+import "./cinematic-editor.css";
 import { NPC_STYLE, npcMarker } from "./npc.js";
 import { libraryLink, resolveRecord } from "./character-library.js";
 import { openLibrary } from "./library-dialog.js";
@@ -2432,6 +2434,7 @@ function renderQuickTools(content = "") {
 }
 
 function layout(content, activeTab, quickToolsContent = "", keepCinematicFullscreen = false) {
+  document.querySelector("dialog.cinematic-editor")?.close();
   pictureGallery?.dispose();
   pictureGallery = undefined;
   closeReaderViews(keepCinematicFullscreen);
@@ -4134,6 +4137,9 @@ function renderChapterEditor(story, arc, chapter, readableChapters, chapterIndex
             <p class="muted">Chapter editor</p>
           </div>
           <div class="card-actions editor-page-actions">
+            ${renderMode === "markdown" ? `<button class="ghost-button cinematic-launch" type="button" data-action="open-cinematic-editor">
+              <span class="cinematic-icon" aria-hidden="true"></span> Cinematic Editor
+            </button>` : ""}
             <button class="ghost-button editor-preview-jump" data-action="jump-to-chapter-preview" type="button">Live preview</button>
             <a class="ghost-button" href="#/stories/${story.id}/arcs/${arc.id}/chapters/${chapter.id}?view=browser">Saved preview</a>
             <button class="primary-button" data-action="save-chapter" data-chapter-id="${chapter.id}">Save</button>
@@ -4917,6 +4923,19 @@ document.addEventListener("click", async (event) => {
     const preview = appRoot.querySelector(".preview-pane");
     preview.focus({ preventScroll: true });
     preview.scrollIntoView({ block: "start" });
+    return;
+  }
+
+  if (action === "open-cinematic-editor") {
+    const options = { chapterReader: true, characters: buildDialogCharacterMap(state.editorCharacters) };
+    const cover = document.querySelector("#chapter-cover-input")?.value.trim();
+    openCinematicEditor({
+      source: document.querySelector("#chapter-body-input"),
+      title: document.querySelector("#chapter-title-input").value,
+      cover: cover ? getDisplayImageUrl(cover) : "",
+      render: text => renderMarkdown(text, options),
+      save: () => document.querySelector('.editor-page-actions [data-action="save-chapter"]').click(),
+    });
     return;
   }
 
