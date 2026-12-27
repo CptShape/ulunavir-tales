@@ -192,6 +192,8 @@
 }
 
 body:has(.reader-overlay[open]) { overflow: hidden; }
+/* Keep the reader's scroll geometry without painting it during fullscreen changes. */
+body:has(> .cinematic-reader[open]) > #app { visibility: hidden; }
 .reader-overlay {
   position: fixed;
   inset: 0;
