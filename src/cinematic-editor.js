@@ -1,7 +1,11 @@
+import { dialoguePattern, fencedCode } from "./dialogue.js";
+
+const mediaAndBreaks = /!\[[^\]\n]*\]\([^)]+\)|\[(?:music|music-end|video):[^\]\n]+\]|(?:\r?\n){2,}/;
+const tokens = new RegExp(`${fencedCode.source}|${dialoguePattern.source}|${mediaAndBreaks.source}`, "gim");
+
 // Keep offsets in the original Markdown. Never serialize the rendered HTML back to the draft.
 export function chapterParts(text) {
   const parts = [];
-  const tokens = /^[ \t]*```[\s\S]*?(?:```|(?![\s\S]))|^[ \t]*\[(?:dialog|npc):[^\]\n]+\][^\n]*|!\[[^\]\n]*\]\([^)]+\)|\[(?:music|music-end|video):[^\]\n]+\]|\n{2,}/gim;
   let cursor = 0;
   function add(start, raw) {
     const value = raw.trim();
@@ -95,9 +99,9 @@ export function openCinematicEditor({ source, title, cover, render, save }) {
   function paint(part) {
     const node = part.node;
     node.innerHTML = render(part.value);
-    const message = !part.value.includes("\n") && node.querySelector(".dialog-message");
-    const marker = message && part.value.match(/^\[(?:dialog|npc):[^\]]+\][ \t]*/i);
-    part.prefix = marker?.[0] || "";
+    const match = dialoguePattern.exec(part.value);
+    const message = match && match[0] === part.value && node.querySelector(".dialog-message");
+    part.prefix = message ? match.groups.prefix : "";
     part.target = message || node;
     node.setAttribute("aria-label", message ? "Edit dialogue" : "Edit paragraph");
     if (!part.value || (message && !message.textContent)) part.target.textContent = "Click to write…";

@@ -1,4 +1,4 @@
-import { npcName, renameSpeaker, speakerKey as normalizeCharacterKey, splitSpeakers } from "./dialogue.js";
+import { npcName, renameSpeaker, replaceDialogueBlocks, speakerKey as normalizeCharacterKey, splitSpeakers } from "./dialogue.js";
 import "./shared-dialogue.css";
 import { openCinematicEditor } from "./cinematic-editor.js";
 import "./cinematic-editor.css";
@@ -1825,15 +1825,11 @@ function renderMarkdown(markdown, options = {}) {
   const characters = options.characters ?? new Map();
   const showMusicCues = Boolean(options.showMusicCues);
   const dialogs = [];
-  const dialogProtectedSource = source.replace(
-    /^[ \t]*```[\s\S]*?(?:```|(?![\s\S]))|^\s*\[(?:dialog:[ \t]*([^:\]\r\n]+?)(?:[ \t]*:[ \t]*([^\]\r\n]+?))?|npc:[ \t]*([^\[\]\r\n]+?))\][ \t]*(.*?)\s*$/gim,
-    (whole, characterName, displayName, npc, message) => {
-      if (!characterName && !npc?.trim()) return whole;
-      const token = `ULUNAVIR_DIALOG_BLOCK_${dialogs.length}`;
-      dialogs.push({ characterName: characterName?.trim(), displayName: (npc || displayName)?.trim() ?? "", npc: Boolean(npc), message });
-      return `\n\n${token}\n\n`;
-    },
-  );
+  const dialogProtectedSource = replaceDialogueBlocks(source, dialog => {
+    const token = `ULUNAVIR_DIALOG_BLOCK_${dialogs.length}`;
+    dialogs.push(dialog);
+    return `\n\n${token}\n\n`;
+  });
   const extraBreakToken = "ULUNAVIR_SAFE_EXTRA_BREAK";
   const normalized = dialogProtectedSource.replace(/\n{3,}/g, (match) => `\n\n${`${extraBreakToken}\n`.repeat(match.length - 2)}\n`);
   let escaped = escapeHtml(normalized);

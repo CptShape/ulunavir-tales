@@ -1,4 +1,4 @@
-import { splitSpeakers, npcName, speakerKey } from "./dialogue.js";
+import { dialoguePattern, splitSpeakers, npcName, speakerKey } from "./dialogue.js";
 import { npcMarker } from "./npc.js";
 
 export const MAX_CHAPTER_FILES = 20;
@@ -99,16 +99,17 @@ export function parseChapterFile(text, readCharacters, readSoundtrack) {
       }
     }
 
-    if (/^\s*\[npc:/i.test(line)) {
-      const npc = /^\s*\[npc:([^\]\r\n]+)\][ \t]*(.+)$/i.exec(line);
-      if (!npc || !npc[2].trim()) throw new Error(`Line ${index + 1}: use [npc: Name] followed by speech on the same line.`);
-      try { npcMarker(npc[1]); }
-      catch (error) { throw new Error(`Line ${index + 1}: ${error.message}`); }
-    }
-    const dialog = /^\s*\[dialog:\s*([^:\]\r\n]+?)(?:\s*:\s*([^\]\r\n]+?))?\][ \t]*(.*)$/i.exec(line);
-    if (/^\s*\[dialog:/i.test(line)
-      && (!dialog || splitSpeakers(dialog[1]).some(id => !characterIds.has(speakerKey(id)) && !npcName(id)) || !dialog[3].trim())) {
-      throw new Error(`Line ${index + 1}: dialogue needs a known character ID and speech on the same line.`);
+    if (/^\s*\[(?:dialog|npc):/i.test(line)) {
+      const { characterName, npc, message } = dialoguePattern.exec(line + "\n" + (lines[index + 1] ?? ""))?.groups ?? {};
+      if (!message?.trim()) {
+        throw new Error(`Line ${index + 1}: expected a speaker and speech on this line or the next.`);
+      }
+      if (npc) {
+        try { npcMarker(npc); }
+        catch (error) { throw new Error(`Line ${index + 1}: ${error.message}`); }
+      } else if (splitSpeakers(characterName).some(id => !characterIds.has(speakerKey(id)) && !npcName(id))) {
+        throw new Error(`Line ${index + 1}: dialogue needs a known character ID.`);
+      }
     }
     const image = /^[ \t]*!\[([^\]]*)\]\(@image:([a-z0-9_-]+)\)[ \t]*$/.exec(line);
     if (image) {
